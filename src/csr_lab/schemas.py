@@ -148,6 +148,19 @@ class PageSpan(_Model):
     end_offset: int = Field(ge=0)
 
 
+class DocumentImage(_Model):
+    """An image of an input PDF (``ingestion/images.py``): a figure on a page, shown to the model
+    with the chapters on that page. Only metadata is stored; the bytes are read from the file
+    when a prompt needs them."""
+
+    image_id: str
+    page_number: int = Field(ge=1)
+    sha256: str
+    width: int
+    height: int
+    mime: str
+
+
 class SourceLocation(_Model):
     """Where something sits in the *extracted* text of an input document.
 
@@ -238,6 +251,13 @@ class InputDocument(_Model):
     sha256: str
     char_count: int
     pages: list[PageSpan] = Field(default_factory=list)
+    transcribed_pages: list[int] = Field(
+        default_factory=list,
+        description="Pages without a text layer (scans) whose text was transcribed from the page image by a vision model; "
+        "their text is verbatim relative to that transcription, not to the PDF.",
+    )
+    images: list[DocumentImage] = Field(default_factory=list, description="Figures shown to the model with the chapters on their page.")
+    file_path: str | None = Field(default=None, exclude=True, description="Absolute path of the loaded file, for reading images; not stored.")
     parse_status: Literal["ok", "partial", "unsupported", "failed"]
     warnings: list[str] = Field(default_factory=list)
     text: str | None = Field(
@@ -593,6 +613,7 @@ class LLMCallSummary(_Model):
     output_chars: int
     latency_seconds: float
     graph_informed: bool = False
+    images: int = Field(default=0, description="Images sent with the prompt.")
     errors: list[str] = Field(default_factory=list)
 
 

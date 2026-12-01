@@ -56,7 +56,13 @@ Text fidelity rules:
   refer to this normalised text.
 * PDF text is whatever ``pypdf`` extracts. Requirement text is therefore
   verbatim *relative to the parser's output*, not to the visual PDF.
-* A PDF with no extractable text is marked ``unsupported``; OCR is not attempted.
+* A PDF page with no extractable text (a scan) is skipped, and a PDF without any is marked
+  ``unsupported``, unless ``processing.images.scanned_pages: transcribe``: then a vision model
+  reads the page image and its transcription is the page's text (``ingestion/transcription.py``;
+  ``InputDocument.transcribed_pages``).
+* With ``processing.images.chapter_figures`` the figures on each page are listed
+  (``InputDocument.images``) and shown to the model with the chapters on that page
+  (``ingestion/images.py``).
 """
 
 from __future__ import annotations
@@ -67,15 +73,19 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from csr_lab.config import ChunkingSettings
+from csr_lab.config import ChunkingSettings, ImageSettings
 from csr_lab.extraction.normalization import canonical_input_identifier, normalize_revision
 from csr_lab.ids import document_node_id, slug
 from csr_lab.ingestion.chapters import split_chapters
 from csr_lab.schemas import InputDocument, PageSpan
+
+if TYPE_CHECKING:
+    from csr_lab.ingestion.transcription import PageTranscriber
 
 SUPPORTED_SUFFIXES = {".txt", ".pdf", ".json"}
 _HEADER_SCAN_LINES = 25
@@ -438,7 +448,13 @@ def load_pdf_file(
     strip_repeated: bool = False,
     repeated_min_share: float = 0.5,
     registry_entry: RegistryEntry | None = None,
+    images: ImageSettings | None = None,
+    transcriber: PageTranscriber | None = None,
+    transcription_unavailable: str | None = None,
 ) -> InputDocument:
+    """``images``: list the figures (``images.chapter_figures``); ``transcriber``: transcribe pages
+    without a text layer (``ingestion/transcription.py``); ``transcription_unavailable``: why there is
+    no transcriber although transcription is on (reported when the PDF has such pages)."""
     if backend not in PDF_BACKENDS:
         raise UnsupportedInputError(f"unknown pdf_backend {backend!r}; choose from {PDF_BACKENDS}")
     raw = path.read_bytes()
@@ -462,6 +478,25 @@ def load_pdf_file(
 
     warnings: list[str] = []
     running: list[str] = []
+    transcribed: list[int] = []
+    no_text = [n for n, t in enumerate(page_texts, start=1) if len(t.strip()) < min_chars_per_page]
+    if no_text and transcriber is not None:
+        try:
+            texts, notes = transcriber.transcribe(path, _sha256(raw), no_text)
+        except Exception as exc:  # noqa: BLE001 - an unreadable page image must not stop the load
+            texts, notes = {}, [f"transcription failed: {str(exc)[:200]}"]
+        warnings += notes
+        for n, t in texts.items():
+            if len(t.strip()) >= min_chars_per_page:
+                page_texts[n - 1] = _normalise_newlines(t)
+                transcribed.append(n)
+        if transcribed:
+            warnings.append(
+                f"pages {_page_list(transcribed)} have no text layer (scanned); their text was transcribed from the page image by "
+                f"{transcriber.config.llm.model} and is verbatim relative to that transcription, not to the PDF"
+            )
+    elif no_text and transcription_unavailable:
+        warnings.append(transcription_unavailable)
     if strip_repeated:
         page_texts, removed, running = strip_running_lines(page_texts, repeated_min_share)
         if removed:
@@ -480,22 +515,43 @@ def load_pdf_file(
         offset += len(page_text) + 1  # +1 for the joining newline
     text = "\n".join(parts)
 
+    hint = "" if transcriber is not None else " Set processing.images.scanned_pages: transcribe (with a vision model) to read them from the page image."
     if not page_texts or len(empty_pages) == len(page_texts):
         status = "unsupported"
-        warnings.append(
-            "PDF has no extractable text (possibly a scanned document). OCR is not supported; "
-            "the document was not analysed."
-        )
+        warnings.append(f"PDF has no extractable text (possibly a scanned document); the document was not analysed.{hint}")
     elif empty_pages:
         status = "partial"
-        warnings.append(f"pages without extractable text were skipped: {empty_pages}")
+        warnings.append(f"pages without extractable text were skipped: {empty_pages}.{hint}")
     else:
         status = "ok"
     warnings.append(f"requirement text is verbatim relative to the {backend} extracted text")
-    return _build_document(
+    figures = []
+    if images is not None and images.chapter_figures and status != "unsupported":
+        from csr_lab.ingestion.images import ImageSupportError, list_figures
+
+        try:
+            figures, notes = list_figures(path, images, skip_pages=transcribed)
+            warnings += notes
+        except ImageSupportError as exc:
+            warnings.append(f"figures not listed: {exc}")
+        except Exception as exc:  # noqa: BLE001 - PDF libraries raise many types; text analysis goes on
+            warnings.append(f"figures could not be read: {str(exc)[:200]}")
+    doc = _build_document(
         path=path, text=text, raw=raw, fmt="pdf", pages=pages, parse_status=status, warnings=warnings,
         running_lines=running, registry_entry=registry_entry,
     )
+    return doc.model_copy(update={"transcribed_pages": transcribed, "images": figures, "file_path": str(path.resolve())})
+
+
+def _page_list(pages: list[int]) -> str:
+    """'1-3, 7' for [1, 2, 3, 7]."""
+    out: list[str] = []
+    for n in pages:
+        if out and out[-1].split("-")[-1] == str(n - 1):
+            out[-1] = f"{out[-1].split('-')[0]}-{n}"
+        else:
+            out.append(str(n))
+    return ", ".join(out)
 
 
 def load_json_file(path: Path, registry_entry: RegistryEntry | None = None) -> InputDocument:
@@ -528,8 +584,12 @@ def load_document(
     pdf_strip_repeated_lines: bool = False,
     pdf_repeated_line_min_share: float = 0.5,
     registry: DocumentRegistry | None = None,
+    images: ImageSettings | None = None,
+    transcriber: PageTranscriber | None = None,
+    transcription_unavailable: str | None = None,
 ) -> InputDocument:
-    """Load one file; ``registry`` (``documents.yaml``) entries for it win over its header."""
+    """Load one file; ``registry`` (``documents.yaml``) entries for it win over its header.
+    ``images``, ``transcriber``: PDF figures and scanned pages (``load_pdf_file``)."""
     path = Path(path)
     suffix = path.suffix.lower()
     entry = registry.for_file(path.name) if registry else None
@@ -543,6 +603,9 @@ def load_document(
             strip_repeated=pdf_strip_repeated_lines,
             repeated_min_share=pdf_repeated_line_min_share,
             registry_entry=entry,
+            images=images,
+            transcriber=transcriber,
+            transcription_unavailable=transcription_unavailable,
         )
     if suffix == ".json":
         return load_json_file(path, entry)
@@ -556,6 +619,7 @@ def processing_load_options(processing) -> dict:
         "pdf_backend": processing.pdf_backend,
         "pdf_strip_repeated_lines": processing.pdf_strip_repeated_lines,
         "pdf_repeated_line_min_share": processing.pdf_repeated_line_min_share,
+        "images": processing.images,
     }
 
 

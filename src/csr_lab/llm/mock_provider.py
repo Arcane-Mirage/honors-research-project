@@ -28,7 +28,7 @@ from csr_lab.config import MockSettings
 from csr_lab.extraction.normalization import normalize_name, parse_identifier, squash
 from csr_lab.ingestion.segmentation import LABEL_RE
 from csr_lab.llm import mock_rules as rules
-from csr_lab.llm.interface import GenerationRequest, GenerationResponse, LLMProvider
+from csr_lab.llm.interface import GenerationRequest, GenerationResponse, LLMProvider, message_text
 from csr_lab.prompts import parse_input_payload
 
 
@@ -58,7 +58,7 @@ class MockProvider(LLMProvider):
     # -- dispatch ----------------------------------------------------------
 
     def generate(self, request: GenerationRequest) -> GenerationResponse:
-        user = next(m["content"] for m in reversed(request.messages) if m["role"] == "user" and "<input_json>" in m["content"])
+        user = next(t for m in reversed(request.messages) if m["role"] == "user" and "<input_json>" in (t := message_text(m)))
         payload = parse_input_payload(user)
         handler = {
             "single_pass_extraction": self._single_pass,
@@ -71,6 +71,7 @@ class MockProvider(LLMProvider):
             "issuer_classification": self._issuers,
             "requirement_summary": self._summaries,
             "conflict_confirmation": self._confirm,
+            "page_transcription": lambda _payload: {"text": ""},  # the mock cannot read images
         }.get(request.task)
         if handler is None:
             raise ValueError(f"mock provider has no behaviour for task {request.task!r}")

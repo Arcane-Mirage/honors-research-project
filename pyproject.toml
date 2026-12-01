@@ -13,7 +13,7 @@ dependencies = [
     "pydantic>=2.11,<3",
     "PyYAML>=6.0",
     "httpx>=0.27,<1",
-    "pypdf>=6.0,<7",
+    "pypdf[fonts]>=6.0,<7",  # fonts: fontTools, to read the encoding of embedded CFF fonts correctly
 ]
 
 [project.optional-dependencies]
@@ -23,6 +23,8 @@ dev = [
 ]
 # Optional, not in the lockfile: Microsoft Entra ID auth for Azure OpenAI (llm.auth.method: azure_identity)
 azure = ["azure-identity>=1.15"]
+# Optional, not in the lockfile: PDF images (processing.images: scanned-page transcription, chapter figures)
+images = ["pillow>=10"]
 # Optional, not in the lockfile: PyMuPDF reader (processing.pdf_backend: pymupdf). AGPL-licensed.
 pymupdf = ["pymupdf>=1.24"]
 

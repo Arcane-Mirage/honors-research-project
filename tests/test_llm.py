@@ -135,5 +135,6 @@ def test_prompt_versions_include_content_hash():
         "issuer_classification",
         "requirement_summary",
         "conflict_confirmation",
+        "page_transcription",
     }
     assert all("@" in v for v in versions.values())

@@ -8,7 +8,8 @@
 # .env) is used, else `default:` below. `csr-lab llms use NAME` changes `default:` for you.
 #
 # Each profile holds any `llm:` settings from configs/default.yaml; anything not set here
-# keeps its value from default.yaml. `model: auto` asks the server which model is loaded
+# keeps its value from default.yaml. Add `vision: true` to a profile whose model accepts images
+# (gpt-4o and later, a VLM in LM Studio) to use processing.images in default.yaml. `model: auto` asks the server which model is loaded
 # (LM Studio), so switching models in LM Studio needs no config change. The
 # resolved model name is what gets stored with every result.
 #

@@ -114,6 +114,11 @@ class LLMSettings(_Settings):
     structured_output: Literal["json_schema", "json_object", "prompt"] = "json_schema"
     fallback_to_prompt_mode: bool = True
     max_concurrency: int = Field(default=1, ge=1)
+    vision: bool = Field(
+        default=False,
+        description="The model accepts images (OpenAI-style image_url parts). Needed for processing.images; "
+        "without it no image is ever sent, so a text-only model is never sent one.",
+    )
     extra_body: dict[str, Any] = Field(default_factory=dict)
     pricing: PricingSettings = Field(default_factory=PricingSettings)
     max_run_tokens: int | None = Field(
@@ -152,6 +157,30 @@ class LLMSettings(_Settings):
 # ---------------------------------------------------------------------------
 
 
+class ImageSettings(_Settings):
+    """Images of PDF input (``ingestion/images.py``, ``ingestion/transcription.py``). Both need a
+    model with ``llm.vision: true`` and ``pip install pillow``.
+
+    * ``scanned_pages``: ``transcribe`` sends each page without a text layer (a scan) to the model
+      as an image and uses the transcription as the page's text, when the document is loaded.
+      Transcriptions are cached by file content, model and prompt (``transcription_cache``), so
+      every strategy and every later run sees the same text. ``skip``: such pages are not analysed.
+    * ``chapter_figures``: show the figures on a chapter's pages to the model with that chapter
+      (single-pass, reference extraction and conflict analysis), as context for what the chapter
+      says. Quotes must still come from the text. Small images (``min_pixels``) and images printed
+      on many pages (logos, ``repeated_min_share``) are left out.
+    """
+
+    scanned_pages: Literal["skip", "transcribe"] = "skip"
+    chapter_figures: bool = False
+    render_dpi: int = Field(default=150, ge=50, le=600, description="page renders for transcription (with pymupdf; else the page's scan image is used)")
+    max_side: int = Field(default=1600, ge=256, description="images are scaled down to at most this many pixels on the longer side")
+    min_pixels: int = Field(default=120, ge=1, description="figures smaller than this on either side are left out (icons, bullets)")
+    repeated_min_share: float = Field(default=0.5, gt=0, le=1, description="a figure on at least this share of pages (2 or more) is page furniture")
+    max_per_call: int = Field(default=4, ge=0, description="most figures sent with one model call; the rest are named in a note")
+    transcription_cache: str = "outputs/cache/transcriptions"
+
+
 class ProcessingSettings(_Settings):
     """Input preparation. Shared by every strategy in an experiment."""
 
@@ -167,6 +196,7 @@ class ProcessingSettings(_Settings):
         default=False, description="Remove header/footer lines that repeat at the top or bottom of many pages."
     )
     pdf_repeated_line_min_share: float = Field(default=0.5, gt=0, le=1, description="Share of pages a line must appear on to count as a header/footer.")
+    images: ImageSettings = Field(default_factory=ImageSettings)
     document_registry: bool = Field(
         default=True,
         description="read documents.yaml next to the input files (identifiers, titles, aliases; ingestion/loader.py)",

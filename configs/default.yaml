@@ -173,7 +173,16 @@ processing:
   pdf_backend: pypdf                 # pypdf | pypdf_layout | pymupdf (optional, AGPL)
   pdf_strip_repeated_lines: true     # remove running headers / page footers (sweeps compare false/true)
   pdf_repeated_line_min_share: 0.5   # share of pages a header/footer line must appear on
-  document_registry: true            # read documents.yaml next to the files (identifiers, titles, aliases)
+  images:                            # PDF images; need `vision: true` in the LLM profile and `pip install pillow`
+    scanned_pages: skip              # skip | transcribe: a vision model reads pages without a text layer (scans)
+    chapter_figures: false           # show the figures on a chapter's pages to the model with that chapter
+    render_dpi: 150                  # page renders for transcription (with pymupdf; else the scan image itself)
+    max_side: 1600                   # images are scaled down to this many pixels on the longer side
+    min_pixels: 120                  # smaller figures (icons, bullets) are left out
+    repeated_min_share: 0.5          # a figure on this share of pages is page furniture (logos)
+    max_per_call: 4                  # most figures sent with one model call
+    transcription_cache: outputs/cache/transcriptions   # delete to transcribe again
+  document_registry: true           # read documents.yaml next to the files (identifiers, titles, aliases)
   grounding_artifact_match: true     # quotes differing only by spaces/dashes ('s upplier') still count as found
 
 evaluation:

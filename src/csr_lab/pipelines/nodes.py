@@ -42,12 +42,14 @@ from csr_lab.extraction.verification import targeted_reextraction, verify_pass
 from csr_lab.ids import document_family_id
 from csr_lab.ingestion.chapters import split_chapters
 from csr_lab.ingestion.chunking import plan_chunks
+from csr_lab.ingestion.images import unit_figures
 from csr_lab.ingestion.segmentation import CustomerMatcher, find_blocks, hide_other_customers
 from csr_lab.ingestion.units import model_chunks, segments_from_chunks
 from csr_lab.pipelines.assembly import assemble, provisional_graph
 from csr_lab.pipelines.base import PipelineContext
 from csr_lab.pipelines.state import PipelineState
 from csr_lab.prompts import baseline as baseline_prompt
+from csr_lab.prompts.transcription import with_figures
 from csr_lab.relationships.builder import annotate_structure, saved_documents
 from csr_lab.relationships.store import with_saved_documents
 from csr_lab.schemas import ConflictType, CoverageLimitation, GraphDecision, MentionStatus, VerificationEvent
@@ -192,14 +194,21 @@ def single_pass_extract(state: PipelineState, runtime: Runtime[PipelineContext])
                     "context_only": context_only,
                 }
             )
+        # Figures of the chapters this chunk analyses (context-only units add none).
+        figures, images = unit_figures(ctx, [(u["key"], by_id[keys[u["key"]]]) for u in units if not u["context_only"]])
+        for u in units:
+            if u["key"] in figures:
+                u["figures"] = figures[u["key"]]
         system, user = baseline_prompt.SPEC.render({"units": units})
+        user, version = with_figures(user, baseline_prompt.SPEC.fingerprint, bool(images))
         result = ctx.llm.call(
             task="single_pass_extraction",
             stage="single_pass_extract",
             system=system,
             user=user,
             response_model=baseline_prompt.SinglePassResponse,
-            prompt_version=baseline_prompt.SPEC.fingerprint,
+            prompt_version=version,
+            images=images,
         )
         return chunk, keys, result
 
