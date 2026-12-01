@@ -32,7 +32,7 @@ class IssuerClassificationResponse(BaseModel):
 
 SPEC = PromptSpec(
     name="issuer_classification",
-    version="issuers.v1",
+    version="issuers.v2",
     system=(
         "You identify who issued documents that are provided with, or cited in, customer-specific "
         "requirements (CSR) for automotive suppliers. The issuer is the organisation that publishes "
@@ -44,7 +44,9 @@ SPEC = PromptSpec(
         "exactly as listed. Decide from the identifier, the names, and the `header` (the first text "
         "of a provided document) or the `context` (the sentence that cites it). A cited document "
         "belongs to whoever publishes it, not to the document that cites it: ISO 9001 cited in a "
-        "customer standard is still an ISO document. If `new_issuers_allowed` is true and no listed "
+        "customer standard is still an ISO document. `folder` is where a provided document is filed "
+        "(a nested folder is a sub-category of its parent); it can suggest the publisher, but people "
+        "also file other publishers' documents there, so what the document itself says decides. If `new_issuers_allowed` is true and no listed "
         "issuer fits but the information names the publisher clearly, return a short name for that "
         "organisation and set new_issuer to true. Otherwise, and whenever the issuer cannot be told "
         "from the information given, return 'unknown'. Return one result per key."

@@ -3,7 +3,7 @@
 The extra system-prompt text: placeholders, which prompts get it, how it is recorded, its switches.
 """
 
-from helpers import ScriptedProvider
+from helpers import SAMPLE_READER, ScriptedProvider
 
 from csr_lab.config import SystemPromptSettings, apply_experiment, load_config, load_experiment
 from csr_lab.llm.interface import CallRecorder, StructuredLLM
@@ -13,27 +13,31 @@ from csr_lab.prompts.references import ReferenceExtractionResponse
 
 NAVISTAR = SystemPromptSettings(
     enabled=True,
-    supplier="Bendix",
+    supplier="Acme Brakes",
     customer="Navistar",
     customer_aliases=["International"],
     ambiguous_aliases=["International"],
 )
 
 
+def _sample() -> SystemPromptSettings:
+    return load_config(overrides={"system_prompt": SAMPLE_READER}).system_prompt
+
+
 def test_placeholders_and_options():
     text = system_prompt.render(NAVISTAR)
-    assert text.splitlines()[0] == "- You read these documents for Bendix, a direct supplier. Its customers include Navistar."
+    assert text.splitlines()[0] == "- You read these documents for Acme Brakes, a direct supplier. Its customers include Navistar."
     assert '- Navistar is also called "International".' in text
     assert '"International" means Navistar only when it names the company' in text
     assert "{" not in text and "brand" not in text.lower()
     assert "alike" not in text  # one customer: nothing to treat alike
     # The customer list is not complete: nothing is skipped unless a company is listed as a non-customer.
-    assert "Other companies may also be customers of Bendix" in text and "Ignore text" not in text
+    assert "Other companies may also be customers of Acme Brakes" in text and "Ignore text" not in text
     listed = NAVISTAR.model_copy(update={"non_customer_names": {"Brennic": []}})
-    assert "Ignore text that applies only to Brennic; they are not customers of Bendix." in system_prompt.render(listed)
+    assert "Ignore text that applies only to Brennic; they are not customers of Acme Brakes." in system_prompt.render(listed)
     keep = system_prompt.render(listed.model_copy(update={"non_customers": "keep"}))
     assert "Analyse text for Brennic too" in keep and "Ignore text" not in keep
-    plain = system_prompt.render(SystemPromptSettings(enabled=True, supplier="Bendix", customer="Navistar"))
+    plain = system_prompt.render(SystemPromptSettings(enabled=True, supplier="Acme Brakes", customer="Navistar"))
     assert "also called" not in plain and "ordinary word" not in plain
     assert system_prompt.render(NAVISTAR.model_copy(update={"enabled": False})) is None
     assert system_prompt.fingerprint(NAVISTAR.model_copy(update={"enabled": False})) == "off"
@@ -41,15 +45,15 @@ def test_placeholders_and_options():
 
 
 def test_every_customer_is_named_and_treated_alike():
-    text = system_prompt.render(load_config().system_prompt)
+    text = system_prompt.render(_sample())
     first = text.splitlines()[0]
-    for name in ("Navistar", "VWTB", "Volkswagen", "Audi", "Porsche", "ŠKODA AUTO", "Bentley", "SEAT"):
+    for name in ("Navistar", "VWTB", "Audi"):
         assert name in first
     assert "TRATON" not in first  # an issuer, not a customer
     assert "MAN" not in first and "Scania" not in first  # listed as non-customers
     assert "Treat every one of these customers alike" in text
     assert '"International" means Navistar only when it names the company' in text
-    assert "Ignore text that applies only to MAN or Scania; they are not customers of Bendix." in text
+    assert "Ignore text that applies only to MAN or Scania; they are not customers of Acme Brakes." in text
     assert 'Text labelled for MAN or Scania together with a customer (for example "Scania/Navistar: ...")' in text
 
 
@@ -57,7 +61,7 @@ def test_shared_labels_with_a_customer_apply():
     """MAN and Scania are not customers, but a label that also names a customer applies (CVS10 labels)."""
     from csr_lab.ingestion.segmentation import CustomerMatcher
 
-    matcher = CustomerMatcher.from_settings(load_config().system_prompt)
+    matcher = CustomerMatcher.from_settings(_sample())
     expected = {
         "MAN": False,
         "Scania": False,
@@ -68,7 +72,7 @@ def test_shared_labels_with_a_customer_apply():
         "Navistar": True,
     }
     assert {label: matcher.applies(matcher.label_customers(label)) for label in expected} == expected
-    keep = system_prompt.render(load_config().system_prompt.model_copy(update={"non_customers": "keep"}))
+    keep = system_prompt.render(_sample().model_copy(update={"non_customers": "keep"}))
     assert "Analyse text for MAN or Scania too" in keep and "together with a customer" not in keep
 
 
@@ -89,8 +93,7 @@ def test_recorded_in_results_and_off_in_experiments(simple_docs, config):
     assert a.metadata.prompt_versions["system_prompt"].startswith(system_prompt.VERSION)
     assert b.metadata.prompt_versions["system_prompt"] == "off"
     assert a.analysis_id != b.analysis_id
-    # default.yaml reads for Bendix; experiments read for the dataset's reader (its manifest)
-    assert "Navistar" in load_config().system_prompt.customer_names
+    # experiments read for the dataset's reader (its manifest), whatever the config says
     experiment = apply_experiment(load_config(), load_experiment("demo_mock"))
     assert experiment.system_prompt.enabled and experiment.system_prompt.customer_names == ["Global Motors"]
     assert experiment.system_prompt.non_customer_names == {"Brennic": ["Brennic Trucks"], "Ostra": ["Ostra AB"]}

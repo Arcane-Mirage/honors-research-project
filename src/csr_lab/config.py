@@ -22,6 +22,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "configs" / "default.yaml"
 DEFAULT_EXPERIMENTS_PATH = PROJECT_ROOT / "configs" / "experiments.yaml"
 DEFAULT_LLMS_PATH = PROJECT_ROOT / "configs" / "llms.yaml"
+# Your own settings, git-ignored: configs/default.local.yaml and configs/llms.local.yaml are laid over
+# the files of the same name.
+USE_LOCAL_FILES = True
 LLM_ENV_VAR = "CSR_LAB_LLM"  # names the default LLM profile; wins over `default:` in llms.yaml
 AUTO_MODEL = "auto"  # model name meaning "ask the server which model is loaded"
 # Used when no folder is given (command line or `input:`): the synthetic demo documents, built into
@@ -113,7 +116,22 @@ class LLMSettings(_Settings):
     max_concurrency: int = Field(default=1, ge=1)
     extra_body: dict[str, Any] = Field(default_factory=dict)
     pricing: PricingSettings = Field(default_factory=PricingSettings)
+    max_run_tokens: int | None = Field(
+        default=None, ge=1,
+        description="Stop making model calls once a run has used this many tokens (input + output). Calls already under way "
+        "finish, so a run can go slightly over. What was not analysed is recorded as failed, and can be retried.",
+    )
     mock: MockSettings = Field(default_factory=MockSettings)
+
+    def connection_problems(self) -> list[str]:
+        """What must be filled in before this profile may be used: placeholders left in the profile
+        (a document must never go to somebody else's address) and a missing key."""
+        if self.provider == "mock":
+            return []
+        problems = [f"{name} is still a placeholder ({value})" for name, value in (("base_url", self.base_url), ("model", self.model)) if value and ("REPLACE" in value or "YOUR-" in value)]
+        if self.auth.method == "env" and self.auth.header != "Authorization" and self.api_key() is None:
+            problems.append(f"{self.api_key_env} is not set in .env")
+        return problems
 
     def api_key(self) -> str | None:
         if not self.api_key_env:
@@ -328,6 +346,28 @@ class PipelineOptions(_Settings):
         return "off" if value is False else value
 
 
+class ReferenceOnlySettings(_Settings):
+    """Files ``build-graph`` does not analyse: laws, which a customer document may cite but which are
+    not customer requirements. They stay out of the model calls and become leaf nodes wherever an
+    analysed document cites them. Never guessed from a title or identifier alone."""
+
+    tiers: list[str] = Field(default_factory=list, description="files whose documents.yaml issuer has one of these tiers (issuers.known[*].tier)")
+    text_markers: list[str] = Field(default_factory=list, description="regular expressions looked for in a file's first text (case-insensitive)")
+    folders: list[str] = Field(default_factory=list, description="folder patterns relative to the library, e.g. 'Legislation' or '*/Laws' (subfolders included)")
+
+    @field_validator("text_markers")
+    @classmethod
+    def _compiles(cls, value: list[str]) -> list[str]:
+        import re
+
+        for p in value:
+            try:
+                re.compile(p)
+            except re.error as exc:
+                raise ValueError(f"text marker {p!r} is not a valid regular expression: {exc}") from exc
+        return value
+
+
 class GraphStoreSettings(_Settings):
     """The saved graph that ``csr-lab build-graph`` (and ``analyze --graph``) work on.
 
@@ -348,6 +388,10 @@ class GraphStoreSettings(_Settings):
     write_views: bool = True
     prune_superseded_conflicts: bool = Field(
         default=True, description="after an update, drop conflicts that involve requirements of superseded revisions"
+    )
+    reference_only: ReferenceOnlySettings = Field(default_factory=ReferenceOnlySettings)
+    resolve_names: bool = Field(
+        default=True, description="after a build, join a document known only by name to the one identified document with that name"
     )
 
 
@@ -382,8 +426,8 @@ class SystemPromptSettings(_Settings):
     * ``enabled``: append it to the reference, verification, conflict and single-pass prompts.
     * ``supplier``: the company the documents are read for.
     * ``customers``: the supplier's known customers, all treated alike; not a complete list, so a
-      company that is not listed is never treated as a non-customer. Empty in default.yaml: they
-      are taken from ``issuers.known[*].customers`` (``AppConfig``). A dataset's reader sets its own.
+      company that is not listed is never treated as a non-customer. Empty in default.yaml: set your
+      own in default.local.yaml (or under ``issuers.known[*].customers``). A dataset's reader sets its own.
     * ``non_customer_names``: companies stated to be non-customers, with their other names, so
       their label lines ('Brennic: ...') are recognised by customer scoping; ``non_customers``:
       ``skip`` or ``keep`` text that applies only to them. Nothing else counts as a non-customer.
@@ -525,6 +569,8 @@ class AppConfig(_Settings):
                 self.issuers.known.append(owner)
                 known[owner.name.casefold()] = owner
             c.issuer = owner.name
+            if not any(x.name.casefold() == c.name.casefold() for x in owner.customers):
+                owner.customers.append(c.model_copy())
         names = [c.name.casefold() for c in sp.customers]
         if len(set(names)) != len(names):
             raise ValueError("customer names must be unique (system_prompt.customers / issuers.known[*].customers)")
@@ -596,7 +642,7 @@ def load_dotenv(path: Path | None = None) -> None:
     path = path or PROJECT_ROOT / ".env"
     if not path.is_file():
         return
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():  # -sig: Windows Notepad may add a byte-order mark
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -615,6 +661,13 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+def _read_with_local(path: Path) -> dict[str, Any]:
+    """A settings file with ``<name>.local.yaml`` next to it laid over it, when there is one."""
+    data = _read_yaml(path)
+    local = path.with_suffix(".local.yaml")
+    return deep_merge(data, _read_yaml(local)) if USE_LOCAL_FILES and local.is_file() else data
+
+
 # -- LLM profiles (configs/llms.yaml) ------------------------------------------
 
 
@@ -623,7 +676,7 @@ def load_llm_profiles(path: str | Path | None = None) -> dict[str, Any]:
     path = Path(path) if path else DEFAULT_LLMS_PATH
     if not path.is_file():
         return {"default": None, "profiles": {}}
-    data = _read_yaml(path)
+    data = _read_with_local(path)
     profiles = data.get("profiles") or {}
     if not isinstance(profiles, dict):
         raise ValueError(f"{path}: `profiles` must be a mapping of name -> llm settings")  # noqa: TRY004 (CLI prints ValueError)
@@ -659,13 +712,14 @@ def load_config(
     overrides: dict[str, Any] | None = None,
     llm_profile: str | None = None,
 ) -> AppConfig:
-    """``default.yaml`` (or ``path``), then the named LLM profile, then ``overrides``.
+    """``default.yaml`` with ``default.local.yaml`` over it (or ``path`` alone), then the named LLM
+    profile, then ``overrides``.
 
     No profile is applied unless one is named, so library callers and tests keep the
     ``llm:`` settings of the config file. The CLI names the selected profile.
     """
     load_dotenv()
-    data = _read_yaml(Path(path) if path else DEFAULT_CONFIG_PATH)
+    data = _read_yaml(Path(path)) if path else _read_with_local(DEFAULT_CONFIG_PATH)
     if llm_profile:
         data = deep_merge(data, {"llm": expand_llm_block(llm_profile)})
     overrides = dict(overrides or {})

@@ -11,7 +11,7 @@ import pytest
 
 from csr_lab.config import AuthSettings, LLMSettings
 from csr_lab.llm.interface import CallRecorder, GenerationRequest, LLMProviderError
-from csr_lab.llm.provider import OpenAICompatibleProvider
+from csr_lab.llm.provider import OpenAICompatibleProvider, create_provider, list_models, retry_wait
 from csr_lab.pipelines.run import run_analysis
 
 
@@ -105,3 +105,29 @@ def test_reported_tokens_are_used_when_available():
     stats = rec.stats(None, None)
     assert stats.token_source == "reported" and stats.estimated_tokens == 120
     assert stats.stage_costs["a"].input_tokens == 100
+
+
+def test_rate_limits_wait_as_long_as_the_server_asks(monkeypatch):
+    assert retry_wait(httpx.Response(429, headers={"retry-after": "17"}), 1, 2) == 17
+    assert retry_wait(httpx.Response(429, headers={"retry-after-ms": "1500"}), 1, 2) == 1.5
+    assert retry_wait(httpx.Response(429, headers={"retry-after": "9999"}), 1, 2) == 120
+    assert [retry_wait(None, n, 2) for n in (1, 2, 9)] == [2, 4, 60]
+    waits, answers = [], [httpx.Response(429, headers={"retry-after": "5"}), httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})]
+    monkeypatch.setattr("csr_lab.llm.provider.time.sleep", waits.append)
+    p = OpenAICompatibleProvider(LLMSettings(provider="openai_compatible", model="m", base_url="https://x"), client=httpx.Client(transport=httpx.MockTransport(lambda r: answers.pop(0))))
+    p.generate(GenerationRequest(messages=[], task="t", schema_name="S", json_schema=None, mode="prompt"))
+    assert waits == [5]
+
+
+def test_unfilled_profiles_are_refused_before_any_request(monkeypatch):
+    monkeypatch.delenv("CSR_TEST_KEY", raising=False)
+    key = {"api_key_env": "CSR_TEST_KEY", "auth": AuthSettings(header="api-key", scheme=None)}
+    cases = {
+        "base_url is still a placeholder": LLMSettings(provider="openai_compatible", model="m", base_url="https://REPLACE-RESOURCE.example/v1"),
+        "model is still a placeholder": LLMSettings(provider="openai_compatible", model="YOUR-DEPLOYMENT", base_url="https://x/v1"),
+        "CSR_TEST_KEY is not set": LLMSettings(provider="openai_compatible", model="m", base_url="https://x/v1", **key),
+    }
+    for message, settings in cases.items():
+        for use in (create_provider, list_models):
+            with pytest.raises(LLMProviderError, match=message):
+                use(settings)

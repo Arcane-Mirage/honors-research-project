@@ -81,6 +81,23 @@ GRAPH_ASSISTED = StrategySpec(
     ),
 )
 
+RELATIONSHIPS = StrategySpec(
+    name="relationships",
+    description=(
+        "Document relationships only: graph_assisted without any conflict check. Builds a library graph "
+        "that later runs (analyze, review) use instead of reading the documents again. Text labelled only "
+        "for non-customers is hidden from the model."
+    ),
+    options=PipelineOptions(
+        workflow="staged",
+        customer_scoping="filter",
+        verification=VerificationSettings(enabled=True),
+        conflicts=ConflictSettings(enabled=False),
+        graph=GraphSettings(enabled=True, saved_conflicts=False),
+    ),
+)
+
+
 def _llm_chunked(repair: str) -> PipelineOptions:
     return PipelineOptions(
         workflow="staged",
@@ -106,4 +123,4 @@ LLM_CHUNKED_REPAIRED = StrategySpec(
     options=_llm_chunked("source_slice"),
 )
 
-BUILT_IN = [SINGLE_PASS, STAGED, STAGED_VERIFIED, GRAPH_ASSISTED, LLM_CHUNKED, LLM_CHUNKED_REPAIRED]
+BUILT_IN = [SINGLE_PASS, STAGED, STAGED_VERIFIED, GRAPH_ASSISTED, RELATIONSHIPS, LLM_CHUNKED, LLM_CHUNKED_REPAIRED]

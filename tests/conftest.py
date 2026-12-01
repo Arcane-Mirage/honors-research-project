@@ -43,6 +43,7 @@ temperature of 105 °C.
 def _offline_llm(monkeypatch):
     """CLI tests use the mock model even if the default profile in configs/llms.yaml is a real server."""
     monkeypatch.setenv("CSR_LAB_LLM", "mock")
+    monkeypatch.setattr("csr_lab.config.USE_LOCAL_FILES", False)  # nobody's own settings
 
 
 @pytest.fixture
@@ -99,3 +100,16 @@ def rules_docs(tmp_path):
     from helpers import write_rules_bundle
 
     return load_bundle(write_rules_bundle(tmp_path / "rules"))
+
+
+@pytest.fixture
+def library(tmp_path) -> Path:
+    """Nested folders; the delta document sorts before the document it follows."""
+    from helpers import BASE_DOC, DELTA_DOC, LAW_DOC, write_pdf
+
+    root = tmp_path / "library"
+    write_pdf(root / "Customers" / "Zeta Base" / "deep" / "er" / "base.pdf", BASE_DOC)
+    write_pdf(root / "Customers" / "Alpha" / "delta.pdf", DELTA_DOC)
+    write_pdf(root / "Laws" / "directive.pdf", LAW_DOC)
+    (root / "Customers" / "Alpha" / "notes.docx").write_text("x")
+    return root

@@ -140,13 +140,18 @@ class DocumentRegistry:
         return next((e for e in self.entries if e.file and e.file == filename), None)
 
 
-def registry_paths_for(files: list[str | Path]) -> list[Path]:
-    """``documents.yaml`` files next to the given files (their folder, then the folder above)."""
+def registry_paths_for(files: list[str | Path], root: str | Path | None = None) -> list[Path]:
+    """``documents.yaml`` files for the given files, nearest folder first: their own folder and the
+    folder above or, with ``root`` (a library), every folder up to it and the one above it (a nested
+    folder is a sub-category of its parent and inherits its parent's entries)."""
     found: list[Path] = []
     for f in files:
         p = Path(f)
         folder = p if p.is_dir() else p.parent
-        for d in (folder, folder.parent):
+        chain = [folder, folder.parent]
+        if root is not None and (folder == Path(root) or Path(root) in folder.parents):
+            chain = [folder, *[d for d in folder.parents if d == Path(root) or Path(root) in d.parents], Path(root).parent]
+        for d in chain:
             for name in REGISTRY_FILENAMES:
                 candidate = d / name
                 if candidate.is_file() and candidate.resolve() not in [x.resolve() for x in found]:
@@ -164,9 +169,9 @@ def load_registry_file(path: str | Path) -> list[RegistryEntry]:
         raise ValueError(f"{path}: {exc}") from exc
 
 
-def load_registry(files: list[str | Path]) -> DocumentRegistry:
+def load_registry(files: list[str | Path], root: str | Path | None = None) -> DocumentRegistry:
     """The registry for a bundle of files. Entries of the file's own folder come first."""
-    paths = registry_paths_for(files)
+    paths = registry_paths_for(files, root)
     entries: list[RegistryEntry] = []
     for path in paths:
         for e in load_registry_file(path):
@@ -555,12 +560,14 @@ def processing_load_options(processing) -> dict:
 
 
 def expand_inputs(paths: list[str | Path]) -> list[Path]:
-    """Expand directories into their supported files (sorted, non-recursive)."""
+    """Expand directories into their supported files, at any depth: a folder's own files, then its subfolders'."""
     files: list[Path] = []
     for item in paths:
         p = Path(item)
         if p.is_dir():
-            files.extend(sorted(f for f in p.iterdir() if f.suffix.lower() in SUPPORTED_SUFFIXES))
+            found = (f for f in p.rglob("*") if f.is_file() and f.suffix.lower() in SUPPORTED_SUFFIXES)
+            visible = (f for f in found if not any(part.startswith(".") for part in f.relative_to(p).parts))
+            files.extend(sorted(visible, key=lambda f: (len(f.parts) > len(p.parts) + 1, f)))
         else:
             files.append(p)
     return files

@@ -133,5 +133,7 @@ def test_prompt_versions_include_content_hash():
         "reference_merging",
         "reference_alias_check",
         "issuer_classification",
+        "requirement_summary",
+        "conflict_confirmation",
     }
     assert all("@" in v for v in versions.values())

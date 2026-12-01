@@ -47,6 +47,7 @@ python scripts/run_demo.py
 |---|---|
 | `csr-lab llms` / `llms models lmstudio` / `llms use lmstudio` | List LLM profiles, show what a server has loaded, change the default |
 | `csr-lab build-graph [FOLDER] [--graph PATH] [--llm lmstudio]` | Analyse the PDFs in FOLDER (default: `input:` in the config, else the demo) and build up a saved graph |
+| `csr-lab review DOCUMENT --graph PATH --llm NAME` | One document of a saved graph: a summary of every requirement, and potential conflicts (nothing is extracted again) |
 | `csr-lab analyze FILES... --strategy graph_assisted --out result.json` | Analyse a document bundle (`.txt`, text `.pdf`, `.json`, or a folder) |
 | `csr-lab experiment main --llm lmstudio` | Run a named experiment from `configs/experiments.yaml` with an LLM profile |
 | `csr-lab evaluate result.json gold.json` | Score one result against one gold file |
@@ -95,33 +96,33 @@ from the document node, with the passage IDs and quotes as evidence.
 
 ## System prompt: who the documents are read for
 
-`system_prompt:` in [configs/default.yaml](configs/default.yaml) adds a few sentences to the
-reference, verification, conflict and single-pass prompts: the documents are read for **Bendix, a
-direct supplier to every customer listed**, all customers are treated alike, only Bendix's own
-obligations count, and "International" means Navistar only when it names the company.
+`system_prompt:` adds a few sentences to the reference, verification, conflict, summary and single-pass
+prompts: which supplier the documents are read for, its customers and their other names, and companies
+known not to be customers. It is off in [configs/default.yaml](configs/default.yaml); put your own company
+in `configs/default.local.yaml` (see [Your own settings](#your-own-settings)).
 
-**Customers are issuers.** The customers are listed under their issuer in `issuers.known`
-(below): Navistar under International Motors, VWTB under TRATON, and Volkswagen, Audi, Porsche,
-ŠKODA AUTO, Bentley and SEAT under Volkswagen Group. So every customer is an issuer, while an issuer
-need not be a customer (TRATON, MAN, Scania, VDA, ISO/IEC, the EU).
-A customer's names also mean its issuer when documents are classified ("Audi" -> Volkswagen Group).
+- **Customers are issuers.** Each customer names its `issuer`; a customer's names also mean that issuer when
+  documents are classified. An issuer need not be a customer.
+- **The customer list is not complete.** An unlisted company is never treated as a non-customer. Text
+  labelled for a customer ("Example Motors: ...") is tagged with it (`customer_scoping: tag`); a label
+  naming an unlisted company is read as text for everyone. Only text labelled solely for companies in
+  `non_customer_names` is skipped (`non_customers: skip|keep`) or, with `customer_scoping: filter`, hidden
+  from the model; a label that also names a customer applies.
+- The wording is in [prompts/system_prompt.py](src/csr_lab/prompts/system_prompt.py), with placeholders. Its
+  fingerprint is stored in `metadata.prompt_versions.system_prompt`. `--no-system-prompt` compares without
+  it; experiments use the reader their dataset names in its `manifest.json`.
 
-The customer list is not complete (documents for further customers can be added later), so a
-company that is not listed is never treated as a non-customer, and the prompt says so. Text
-labelled for any customer ("Navistar: ...", "VW T&B: ...") is analysed and tagged with the
-customers it applies to (`customer_scoping: tag`); a label naming an unlisted company is read as
-text for everyone. Only text labelled solely for companies you list in `non_customer_names` is
-skipped (`non_customers: skip|keep`) or, with `customer_scoping: filter`, hidden from the model.
-For Bendix, **MAN and Scania are listed as non-customers**: text labelled only for them ("MAN: ...",
-"MAN/Scania: ...") is skipped, while a label that also names a customer ("Scania/Navistar: ...",
-"MAN Truck & BUS / Scania / VW T&B: ...") applies, and the prompt says so. MAN and Scania stay in
-`issuers.known` as issuers of their own standards. The wording lives in
-[prompts/system_prompt.py](src/csr_lab/prompts/system_prompt.py) as named variables with
-`{supplier}`, `{customers}`, `{non_customers}`, `{example}`, `{customer}`, `{aliases}` and `{ambiguous}` placeholders. The text's
-fingerprint is stored in `metadata.prompt_versions.system_prompt`. `analyze` and `build-graph`
-use it (`--no-system-prompt` to compare without); experiments use the reader their dataset names
-in its `manifest.json` instead (the synthetic datasets: one customer, Global Motors, with Brennic
-and Ostra as non-customers; a reader's customer that is not an issuer yet is added as one).
+## Your own settings
+
+Two git-ignored files are laid over the shipped ones, so your settings never mix with the repository:
+
+| File | Laid over | For |
+|---|---|---|
+| `configs/default.local.yaml` | `configs/default.yaml` | your company, customers, folders, any other setting |
+| `configs/llms.local.yaml` | `configs/llms.yaml` | your own LLM connections (`profiles:`, `default:`) |
+
+Keys go in `.env` (also git-ignored), never in a settings file. A profile with an unfilled placeholder or a
+missing key is refused before any request is sent.
 
 ## Issuer groups: who published each document
 
@@ -132,7 +133,7 @@ one issuer to a document of another are the **cross-group references**.
 - **Known issuers first.** `issuers.known` in [configs/default.yaml](configs/default.yaml) lists
   TRATON (shared CVS standards), International Motors, MAN, Scania, Volkswagen Group, VDA, AIAG,
   IATF, ISO/IEC, European Standards (EN/DIN), EU Legislation, US Legislation and International
-  Treaties, each with a short description, examples and (for customers) the customers it covers. The model picks one of them, names a new issuer only when
+  Treaties, each with a short description and examples. The model picks one of them, names a new issuer only when
   none fits (`allow_new`), or answers unknown. New names are offered to later batches and later
   bundles, so the same publisher is not named two ways.
 - **Order of sources:** `issuer:` in documents.yaml, then the saved graph (documents classified in
@@ -152,12 +153,7 @@ one issuer to a document of another are the **cross-group references**.
   stage for each method with `use_registry: false` (the documents.yaml labels are hidden from the
   model and used as gold; identifiers and titles are still used) and writes `report.md` and
   `rows.csv` to `outputs/issuer_eval/`. Documents known only by identifier are shown with the
-  sentence that cites them. On the 75 labelled documents of the real CSR folder (2026-11-16,
-  qwen3.5-9b) all three methods got every document whose label is a configured issuer (68/68);
-  the 7 misses were the AIG-REACH files, labelled TF-REACH, which is not in the list (llm said AIAG,
-  hybrid named a new issuer "ACEA", rules left them unclassified). hybrid used 19k tokens, llm 44k,
-  so hybrid is the default. The patterns were written while looking at these documents, so the rules
-  figure is optimistic; the llm figure is the independent check.
+  sentence that cites them.
 
 **Uses of the issuer groups** (each can be switched off):
 
@@ -193,8 +189,8 @@ real one (`identifier: 2000/53/EC`), so citations ("Directive 2000/53/EC") reach
 
 ## Running it on your documents
 
-1. Put the PDFs in a folder, with one subfolder per group of related documents (a CSR together
-   with the documents it references), so references between them can be resolved.
+1. Put the PDFs in a folder. It can be nested to any depth: every folder with documents is a category,
+   and a nested folder is a sub-category of its parent. Links between documents do not depend on it.
 2. Start your model server (for LM Studio: load a model and start its server), then run:
 
    ```bash
@@ -202,7 +198,7 @@ real one (`identifier: 2000/53/EC`), so citations ("Directive 2000/53/EC") reach
    csr-lab analyze ~/Documents/CSRs/traton --llm lmstudio --out result.json   # one folder (or files), one result
    ```
 
-   To use the same folder every time, set `input:` in [configs/default.yaml](configs/default.yaml)
+   To use the same folder every time, set `input:` in `configs/default.local.yaml`
    and run `csr-lab build-graph` without a folder. With no folder at all, both commands run on the
    synthetic demo documents (`build-graph` then writes `graphs/demo.json`, never your real graph).
 3. Read the output in `result.json`.
@@ -220,8 +216,7 @@ documents:
     title: Other Standard
 ```
 
-**Settings.** Who the documents are read for is set under `system_prompt:` (supplier,
-non-customers) and `issuers.known[*].customers` (the customers) in [configs/default.yaml](configs/default.yaml).
+**Settings.** Who the documents are read for: see [Your own settings](#your-own-settings).
 
 ## Experimental conditions
 
@@ -323,7 +318,7 @@ Which profile applies:
 
 **llama.cpp**: `llama-server -m /path/to/model.gguf -c 16384 -ngl 99 --port 8080`, then
 `--llm llama_cpp`. **Commercial API**: key in `.env` as `OPENAI_API_KEY`, set `model:` in the
-`openai` profile. **Azure OpenAI**: fill in the `azure` profile. Keyless (Microsoft Entra ID):
+`openai` profile. **Azure OpenAI**: add a profile to `configs/llms.local.yaml`. Keyless (Microsoft Entra ID):
 `auth: {method: azure_identity}` after `pip install azure-identity`; API key:
 `auth: {method: env, header: api-key, scheme: null}`. `auth: {method: command, command: ...}`
 uses any command that prints a token.
@@ -404,8 +399,12 @@ Every run builds a graph for its own documents. A **graph store** (one JSON file
 so knowledge builds up across runs. It is kept apart from the SQLite file: SQLite records
 experiment runs, while the store is reusable knowledge that a CSR evaluator can curate.
 
-**Building a graph from your own PDFs.** Give `build-graph` a folder (each subfolder is analysed
-as one bundle, so a CSR and the documents it references belong together):
+**Building a graph from your own PDFs.** Give `build-graph` a folder. Every folder with documents, at any
+depth, is one bundle; a nested folder is a sub-category of its parent and inherits its `documents.yaml`.
+`--strategy relationships` builds the links only (no conflict checks), which is the cheap way to map a
+whole library; `csr-lab review` then uses that graph. Chapter links and name matches are completed across
+folders, laws stay leaf nodes (`graph_store.reference_only`), `--max-tokens` limits a run,
+`--retry-incomplete` redoes files with failed calls, and `--dry-run` lists everything first:
 
 ```bash
 csr-lab build-graph ~/csr_docs --dry-run              # what would run, what is already in the graph

@@ -14,12 +14,11 @@ is also checked for conflicts against the requirements and passages already in t
 graph (``graph.saved_conflicts``); conflicts that involve superseded requirements are
 dropped after each update (``graph_store.prune_superseded_conflicts``).
 
-Bundles (``group``):
+How files become bundles and categories, and which files are not analysed: ``pipelines/library.py``.
 
-* ``folder`` (default): each subfolder is one bundle; loose files in the top folder
-  form one more bundle. Put a CSR and the documents it references in one subfolder.
-* ``file``: every file is analysed on its own.
-* ``all``: everything is one bundle.
+A file whose chapters were not all analysed (failed model calls) is marked incomplete;
+``retry_incomplete`` analyses just those files again. ``max_tokens`` stops the build once that many
+tokens were used.
 
 Every build writes ``outputs/graph_builds/<time>-<graph>/``: one result JSON and
 graph views per bundle, ``summary.json`` and ``build_report.md`` with what each
@@ -35,23 +34,17 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from csr_lab.config import AppConfig
-from csr_lab.ingestion.loader import SUPPORTED_SUFFIXES
+from csr_lab.pipelines.library import GroupMode, category_of, file_sha256, files_outside_pool, plan_bundles, qualify_duplicates, reference_only_reason
+from csr_lab.pipelines.registry import get_strategy
 from csr_lab.relationships.builder import RelationshipGraph, graph_from_result
 from csr_lab.relationships.issuers import UNKNOWN_ISSUER, summarize_issuers
+from csr_lab.relationships.linking import resolve_name_nodes
 from csr_lab.relationships.queries import to_mermaid
 from csr_lab.relationships.render import to_llm_markdown
 from csr_lab.relationships.store import GraphStore
-
-GroupMode = Literal["folder", "file", "all"]
-
-
-@dataclass
-class Bundle:
-    name: str
-    files: list[Path]
 
 
 @dataclass
@@ -62,46 +55,14 @@ class BuildOutcome:
     view_paths: list[Path] = field(default_factory=list)
 
 
-_NOT_DOCUMENTS = {"README.md", "documents.yaml", "documents.yml"}  # the registry describes documents; it is not one
-
-
-def _files_in(folder: Path) -> list[Path]:
-    return sorted(f for f in folder.iterdir() if f.is_file() and not f.name.startswith(".") and f.name not in _NOT_DOCUMENTS)
-
-
-def plan_bundles(folder: str | Path, group: GroupMode = "folder", formats: list[str] | None = None) -> list[Bundle]:
-    """Bundles of the files in ``folder`` whose type is in ``formats`` (default: every supported type)."""
-    folder = Path(folder)
-    if not folder.is_dir():
-        raise FileNotFoundError(f"input folder not found: {folder}")
-    allowed = {f.lower() if f.startswith(".") else f".{f.lower()}" for f in (formats or SUPPORTED_SUFFIXES)} & SUPPORTED_SUFFIXES
-
-    def _documents_in(d: Path) -> list[Path]:
-        return [f for f in _files_in(d) if f.suffix.lower() in allowed]
-
-    loose = _documents_in(folder)
-    subfolders = sorted(d for d in folder.iterdir() if d.is_dir() and not d.name.startswith("."))
-    if group == "all":
-        files = loose + [f for d in subfolders for f in _documents_in(d)]
-        return [Bundle(folder.name, files)] if files else []
-    if group == "file":
-        return [Bundle(f.stem, [f]) for f in loose] + [Bundle(f"{d.name}/{f.stem}", [f]) for d in subfolders for f in _documents_in(d)]
-    bundles = [Bundle(d.name, _documents_in(d)) for d in subfolders]
-    if loose:
-        bundles.insert(0, Bundle(folder.name, loose))
-    return [b for b in bundles if b.files]
-
-
-def files_outside_pool(folder: str | Path, formats: list[str] | None = None) -> list[Path]:
-    """Files in ``folder`` (and its subfolders) that ``plan_bundles`` leaves out."""
-    folder = Path(folder)
-    inside = {f for b in plan_bundles(folder, "all", formats) for f in b.files}
-    everything = _files_in(folder) + [f for d in sorted(folder.iterdir()) if d.is_dir() and not d.name.startswith(".") for f in _files_in(d)]
-    return [f for f in everything if f not in inside]
-
-
-def file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def incomplete_documents(result) -> set[str]:
+    """Input documents with chapters or passages the model did not answer for (all of them when the
+    token budget cut the run short)."""
+    if any("token budget" in e for c in result.metadata.llm_calls for e in c.errors):
+        return {d.document_id for d in result.input_documents}
+    out = {r.source_document_id for r in result.requirements if r.extraction_metadata.reference_analysis_status in ("failed", "not_run")}
+    out |= {p.source_document_id for p in result.document_passages if p.reference_analysis_status in ("failed", "not_run")}
+    return out
 
 
 VIEW_SUFFIXES = (".overview.mmd", ".detail.mmd", ".llm.md")
@@ -216,7 +177,10 @@ def saved_issuer_groups(graph: RelationshipGraph) -> dict[str, Any] | None:
 
 
 def _safe(name: str) -> str:
-    return "".join(c if c.isalnum() or c in "-_." else "_" for c in name) or "bundle"
+    """A file name for a bundle. A nested or long one ends in a hash, so 'A/B' and 'A_B' differ and
+    Windows path limits are kept."""
+    safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in name) or "bundle"
+    return safe if safe == name and len(safe) <= 60 else f"{safe[-50:]}_{hashlib.sha1(name.encode()).hexdigest()[:6]}"
 
 
 def build_graph(
@@ -233,14 +197,21 @@ def build_graph(
     views: bool = True,
     output_root: str | Path | None = None,
     progress: Callable[[str], None] | None = None,
+    retry_incomplete: bool = False,
+    max_tokens: int | None = None,
 ) -> BuildOutcome:
     from csr_lab.pipelines.run import load_inputs, run_analysis
 
+    folder = Path(folder)
+    spec = get_strategy(strategy) if isinstance(strategy, str) else strategy
+    # Without a conflict stage only new files need the model; the store links them to the rest.
+    only_new_files = not spec.options.conflicts.enabled
+    spent = 0
     say = progress or (lambda _m: None)
     graph_path = Path(graph_path)
     store = GraphStore.load_or_new(graph_path)
     before = store.summary()
-    known = store.known_file_hashes()
+    known = store.known_file_hashes(complete_only=retry_incomplete)
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     out_dir = Path(output_root or config.resolve_path(config.output_dir)) / "graph_builds" / f"{stamp}-{graph_path.stem}"
     (out_dir / "results").mkdir(parents=True, exist_ok=True)
@@ -249,9 +220,26 @@ def build_graph(
     outside = [str(f.relative_to(folder)) for f in files_outside_pool(folder, config.input_formats)]
     for name in outside:
         say(f"{name}: skipped, not in the data pool (input_formats: {', '.join(config.input_formats)})")
-    for bundle in plan_bundles(folder, group, config.input_formats):
-        files = [{"name": str(f.relative_to(folder)) if f.is_relative_to(folder) else f.name, "sha256": file_sha256(f)} for f in bundle.files]
+    bundles = plan_bundles(folder, group, config.input_formats)
+    current = {f.relative_to(folder).as_posix(): file_sha256(f) for b in bundles for f in b.files}
+    reference_only: list[dict[str, str]] = []
+    notes: list[str] = []
+    for bundle in bundles:
+        leaf = {f: r for f in bundle.files if (r := reference_only_reason(f, folder, config))}
+        for f, reason in leaf.items():
+            reference_only.append({"file": f.relative_to(folder).as_posix(), "reason": reason})
+            say(f"{f.relative_to(folder).as_posix()}: not analysed, {reason}; a leaf node where a document cites it")
+        todo = [f for f in bundle.files if f not in leaf]
+        if only_new_files and not force:
+            todo = [f for f in todo if current[f.relative_to(folder).as_posix()] not in known] or todo
+        if not todo:
+            continue
+        files = [{"name": f.relative_to(folder).as_posix(), "sha256": current[f.relative_to(folder).as_posix()]} for f in todo]
         row: dict[str, Any] = {"bundle": bundle.name, "files": len(files), "file_names": [f["name"] for f in files]}
+        if max_tokens is not None and spent >= max_tokens:
+            rows.append(row | {"status": "not run (token budget reached)"})
+            say(f"{bundle.name}: not run, token budget of {max_tokens:,} reached")
+            continue
         if not force and all(f["sha256"] in known for f in files):
             rows.append(row | {"status": "skipped (already in graph)"})
             say(f"{bundle.name}: skipped, already in the graph")
@@ -259,11 +247,22 @@ def build_graph(
         say(f"{bundle.name}: analysing {len(files)} file(s)")
         started = time.perf_counter()
         try:
-            documents, registry = load_inputs(bundle.files, config)
+            documents, registry = load_inputs(todo, config, folder)
+            for i, f in enumerate(todo):
+                documents[i] = documents[i].model_copy(
+                    update={"category": category_of(f.parent, folder) or None, "source_path": f.relative_to(folder).as_posix()}
+                )
+            duplicates = qualify_duplicates(documents, store, bundle.category, current)
+            notes += duplicates
+            for note in duplicates:
+                say(note)
+            run_config = config
+            if max_tokens is not None:
+                run_config = config.model_copy(update={"llm": config.llm.model_copy(update={"max_run_tokens": max(max_tokens - spent, 1)})})
             result = run_analysis(
                 documents,
-                strategy=strategy,
-                config=config,
+                strategy=spec,
+                config=run_config,
                 case_id=bundle.name,
                 run_seed=run_seed,
                 saved_graph=store if use and store.nodes else None,
@@ -274,12 +273,25 @@ def build_graph(
             rows.append(row | {"status": "error", "error": f"{type(exc).__name__}: {exc}", "seconds": round(time.perf_counter() - started, 2)})
             say(f"{bundle.name}: error: {exc}")
             continue
+        calls = result.metadata.llm_calls
+        if calls and not any(c.success for c in calls) and not any("token budget" in e for c in calls for e in c.errors):
+            first = next((e for c in calls for e in c.errors), "unknown error")
+            rows.append(row | {"status": "error", "error": f"every model call failed; build stopped, nothing merged: {first}"})
+            say(f"{bundle.name}: every model call failed ({first}); build stopped")
+            break
         stem = _safe(bundle.name)
         (out_dir / "results" / f"{stem}.json").write_text(result.model_dump_json(indent=2), encoding="utf-8")
         if views:
             write_views(graph_from_result(result), out_dir / "results" / stem, title=f"Relationship graph: {bundle.name}")
         op = result.metadata.operational
+        spent += op.estimated_tokens
+        gaps = incomplete_documents(result)
+        for f, d in zip(files, documents, strict=True):
+            if d.document_id in gaps:
+                f["incomplete"] = "yes"
         row |= {
+            "category": bundle.category,
+            "incomplete_files": [f["name"] for f in files if f.get("incomplete")],
             "status": result.status,
             "requirements": len(result.requirements),
             "passages": len(result.document_passages),
@@ -307,7 +319,15 @@ def build_graph(
                 "conflicts_pruned": change.superseded_conflicts_pruned,
             }
         rows.append(row)
-        say(f"{bundle.name}: {result.status}, {len(result.requirements)} requirements, {len(result.potential_conflicts)} potential conflicts")
+        gap_note = f"; INCOMPLETE: {', '.join(row['incomplete_files'])}" if row["incomplete_files"] else ""
+        say(f"{bundle.name}: {result.status}, {len(result.requirements)} requirements, {op.estimated_tokens:,} tokens ({spent:,} so far){gap_note}")
+
+    joined: list[tuple[str, str]] = []
+    if update and store.nodes and config.graph_store.resolve_names and any("nodes_added" in r for r in rows):
+        joined = resolve_name_nodes(store)
+        if joined:
+            store.save(graph_path)
+            say(f"{len(joined)} documents known only by name joined to an identified document")
 
     after = store.summary()
     view_paths: list[Path] = []
@@ -323,11 +343,17 @@ def build_graph(
         "update_graph": update,
         "group": group,
         "force": force,
-        "strategy": strategy,
+        "strategy": spec.name,
         "llm": {"provider": llm.provider, "model": llm.model, "base_url": llm.base_url},
         "graph_before": before,
         "graph_after": after,
         "bundles": rows,
+        "reference_only": reference_only,
+        "identifier_notes": notes,
+        "joined_names": joined,
+        "incomplete_files": store.incomplete_files(),
+        "tokens_used": spent,
+        "max_tokens": max_tokens,
         "outside_pool": outside,
         "input_formats": config.input_formats,
         "views": [str(p) for p in view_paths],
@@ -422,6 +448,15 @@ def _report(s: dict[str, Any]) -> str:
         ]
         if g["links"]:
             lines += ["", "Cross-group references (document pairs): " + "; ".join(f"{a} → {b}: {n}" for a, b, n in g["links"])]
+    lines += ["", f"Tokens used by this build: {s.get('tokens_used', 0):,}" + (f" (budget {s['max_tokens']:,})" if s.get("max_tokens") else "")]
+    if s.get("incomplete_files"):
+        lines += ["", "## Incomplete files (run again with --retry-incomplete)", "", *[f"- {name}" for name in s["incomplete_files"]]]
+    if s.get("identifier_notes"):
+        lines += ["", "## Files with the same identifier", "", *[f"- {note}" for note in s["identifier_notes"]]]
+    if s.get("reference_only"):
+        lines += ["", "## Not analysed (leaf nodes where a document cites them)", "", *[f"- {x['file']}: {x['reason']}" for x in s["reference_only"]]]
+    if s.get("joined_names"):
+        lines += ["", "## Names joined to an identified document", "", *[f"- {name} = {ident}" for name, ident in s["joined_names"]]]
     if s.get("outside_pool"):
         lines += [
             "",

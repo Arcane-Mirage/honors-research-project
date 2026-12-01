@@ -70,7 +70,7 @@ Definitions used in every task:
 
 
 def prompt_versions() -> dict[str, str]:
-    from csr_lab.prompts import baseline, chunking, conflicts, issuers, merging, references, verification
+    from csr_lab.prompts import baseline, chunking, conflicts, issuers, merging, references, review, verification
 
     specs = [
         baseline.SPEC,
@@ -81,5 +81,7 @@ def prompt_versions() -> dict[str, str]:
         merging.MERGING_SPEC,
         merging.ALIAS_SPEC,
         issuers.SPEC,
+        review.SUMMARY_SPEC,
+        review.CONFIRM_SPEC,
     ]
     return {spec.name: spec.fingerprint for spec in specs}

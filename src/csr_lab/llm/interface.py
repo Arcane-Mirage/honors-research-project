@@ -106,6 +106,16 @@ class CallRecorder:
         with self._lock:
             self.calls.append(summary)
 
+    def tokens_used(self) -> int:
+        """Tokens so far (reported counts when available, else characters / 4)."""
+        with self._lock:
+            return sum(
+                c.input_tokens + c.output_tokens
+                if c.input_tokens is not None and c.output_tokens is not None
+                else (c.input_chars + c.output_chars) // CHARS_PER_TOKEN
+                for c in self.calls
+            )
+
     def warn(self, message: str) -> None:
         with self._lock:
             if message not in self.warnings:
@@ -239,6 +249,17 @@ class StructuredLLM:
     ) -> StructuredResult[T]:
         call_id = self.recorder.next_id()
         mode = self._mode
+        limit = self.settings.max_run_tokens
+        if limit is not None and (used := self.recorder.tokens_used()) >= limit:
+            message = f"token budget reached ({used:,} of {limit:,} tokens used); call not made"
+            self.recorder.warn(f"token budget of {limit:,} reached: later model calls were not made")
+            self.recorder.add(
+                LLMCallSummary(
+                    call_id=call_id, stage=stage, task=task, prompt_version=prompt_version, success=False, attempts=0,
+                    input_tokens=0, output_tokens=0, input_chars=0, output_chars=0, latency_seconds=0.0, errors=[message],
+                )
+            )
+            return StructuredResult(ok=False, value=None, call_id=call_id, errors=[message])
         if self.extra_system and task in self.extra_system_tasks:
             system = f"{system}\n\n{self.extra_system}"
         messages = self._messages(system, user, response_model, mode)

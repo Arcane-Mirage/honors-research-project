@@ -318,6 +318,8 @@ def build_graph(
                 **({"takes_precedence_over": doc.takes_precedence_over} if doc.takes_precedence_over else {}),
                 **({"revision_of": family} if is_revision else {}),
                 **({"issuer": doc.issuer, "issuer_source": doc.issuer_source} if doc.issuer else {}),
+                **({"category": doc.category} if doc.category else {}),
+                **({"source_path": doc.source_path, "sha256": doc.sha256} if doc.source_path else {}),
             },
         )
         if is_revision and family:
@@ -417,6 +419,7 @@ def build_graph(
                     mention_ids=[m.mention_id for m in mentions],
                     statuses=sorted({m.status.value for m in mentions}),
                     verified=all(m.verified for m in mentions),
+                    **({"locations": sorted({m.location for m in mentions if m.location})} if any(m.location for m in mentions) else {}),
                 )
             )
             for m in mentions:
@@ -509,7 +512,7 @@ def graph_from_result(result: AnalysisResult) -> RelationshipGraph:
 # chapter (or the deepest analysed chapter containing it: 4.4.1 for '4.4.1.3') when the
 # referenced document is analysed in the same run.
 
-_FOLLOWS_RES = [
+FOLLOWS_RES = [
     re.compile(r"\bstructure\s+of\s+(?:the\s+)?(?P<name>[^.;:]{3,90}?)(?=[.;:]|\s+(?:and|which|with|is|are)\b|$)", re.IGNORECASE),
     re.compile(r"\bfollow(?:s|ing)?\s+(?:the\s+)?(?P<name>[^.;:]{3,90}?)\s+(?:document\s+|chapter\s+)?structure\b", re.IGNORECASE),
 ]
@@ -602,7 +605,7 @@ def annotate_structure(
         found = None
         if mode == "detect":
             for u in (u for u in units if u.document_id == d.document_id and u.unit_kind != "saved"):
-                for rx in _FOLLOWS_RES:
+                for rx in FOLLOWS_RES:
                     if not (match := rx.search(u.text)):
                         continue
                     fam = _resolve_named(" ".join(match.group("name").split()), match, u, by_unit.get(u.requirement_id, []), names, titles, set(targets) - {own})
@@ -634,7 +637,7 @@ def _resolve_named(name: str, match: re.Match, unit: RequirementDraft, mentions:
     return next((c for c in candidates if c in allowed), None)
 
 
-def _chapter_target(chapter: str, chapters: dict[str, str]) -> str | None:
+def chapter_target(chapter: str, chapters: dict[str, str]) -> str | None:
     """The unit for a chapter label, or the deepest analysed chapter containing it ('4.4.1.3' -> '4.4.1')."""
     parts = chapter.split(".")
     for n in range(len(parts), 0, -1):
@@ -681,7 +684,7 @@ def structure_edges(documents: list[InputDocument], requirements: list) -> list[
             target_doc = docs.by_node(m.document_id)
             if target_doc is None:
                 continue
-            target = _chapter_target(m.location, chapters.get(docs.family_of(target_doc.document_id), {}))
+            target = chapter_target(m.location, chapters.get(docs.family_of(target_doc.document_id), {}))
             if target is None or target == r.requirement_id:
                 continue
             edges.append(StructureEdge(r.requirement_id, target, "references_chapter", m.location, [m.mention_id]))

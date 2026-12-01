@@ -74,6 +74,7 @@ from csr_lab.relationships.builder import (
     revision_family,
 )
 from csr_lab.relationships.issuers import UNKNOWN_ISSUER, summarize_issuers
+from csr_lab.relationships.linking import complete_structure
 from csr_lab.relationships.revisions import RequirementVersion, RevisionChange, compare_revisions
 from csr_lab.schemas import SCHEMA_VERSION, AnalysisResult, Relationship, RelationshipType
 
@@ -104,7 +105,9 @@ class StoreSource(BaseModel):
     provider_is_mock: bool | None = None
     document_ids: list[str] = Field(default_factory=list, description="Input document revisions it analysed.")
     input_files: list[dict[str, str]] = Field(
-        default_factory=list, description="Files it read ({name, sha256} of the file bytes); lets build-graph skip known files."
+        default_factory=list,
+        description="Files it read ({name, sha256} of the file bytes); lets build-graph skip known files. "
+        "incomplete: some of the file's chapters were not analysed (a failed model call).",
     )
     model: str | None = None
     note: str = ""
@@ -289,9 +292,15 @@ class GraphStore(BaseModel):
                 return k
         return None
 
-    def known_file_hashes(self) -> set[str]:
-        """sha256 of every file an analysis in the store has read."""
-        return {f["sha256"] for s in self.sources.values() for f in s.input_files if f.get("sha256")}
+    def known_file_hashes(self, *, complete_only: bool = False) -> set[str]:
+        """sha256 of every file an analysis in the store has read (``complete_only``: without gaps)."""
+        files = [f for s in self.sources.values() for f in s.input_files if f.get("sha256")]
+        return {f["sha256"] for f in files if not (complete_only and f.get("incomplete"))}
+
+    def incomplete_files(self) -> list[str]:
+        """Files with chapters that were never analysed, by name (no later analysis filled the gap)."""
+        complete = self.known_file_hashes(complete_only=True)
+        return sorted({f["name"] for s in self.sources.values() for f in s.input_files if f.get("incomplete") and f.get("sha256") not in complete})
 
     def summary(self) -> dict[str, Any]:
         docs = [n for n in self.nodes.values() if n.node_type == "document"]
@@ -380,6 +389,8 @@ class GraphStore(BaseModel):
                 doc = graph.node(r.source_document_id)
                 attrs.update(
                     requirement_text=r.requirement_text,
+                    page_start=r.source_location.page_start,
+                    page_end=r.source_location.page_end,
                     start_offset=r.source_location.start_offset,
                     revision=doc.attributes.get("revision") if doc else None,
                     document_family_id=graph.family_of(r.source_document_id),
@@ -588,6 +599,7 @@ class GraphStore(BaseModel):
         self._rebuild_aggregation()
         add_revision_structure(self.nodes, self.edges, self.revision_orders)
         self._rebuild_supersession()
+        complete_structure(self)
 
     def _rebuild_aggregation(self) -> None:
         container = {e.target_node_id: e.source_node_id for e in self.edges.values() if e.relationship_type == RelationshipType.CONTAINS}
@@ -711,7 +723,7 @@ def _merge_attributes(existing: dict[str, Any], new: dict[str, Any]) -> None:
             existing["names"] = list(dict.fromkeys([*existing.get("names", []), *(value or [])]))
         elif key in _OR_ATTRIBUTES:
             existing[key] = bool(existing.get(key)) or bool(value)
-        elif key in ("requirement_text", "start_offset", "chapter", "passages", "has_chapters"):
+        elif key in ("requirement_text", "start_offset", "page_start", "page_end", "chapter", "passages", "has_chapters", "category", "source_path", "sha256"):
             existing[key] = value  # a unit's own data: latest reading wins
         elif existing.get(key) in (None, "", "unknown", []):
             existing[key] = value

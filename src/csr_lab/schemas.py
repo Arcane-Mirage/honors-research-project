@@ -228,6 +228,10 @@ class InputDocument(_Model):
     takes_precedence_over: list[str] = Field(default_factory=list, description="Identifiers this document takes precedence over (documents.yaml).")
     issuer: str | None = Field(default=None, description="Who issued the document (a customer, an industry body, a standards body, a government).")
     issuer_source: IssuerSource | None = None
+    category: str | None = Field(
+        default=None, description="Library folder the file is in, relative to the library ('TRATON/CVS'); a nested folder is a sub-category of its parent."
+    )
+    source_path: str | None = Field(default=None, description="Path of the file relative to the library.")
     revision: str | None = None
     effective_date: str | None = Field(default=None, description="As stated in the header; ISO dates are used to order revisions.")
     format: Literal["txt", "pdf", "json"]

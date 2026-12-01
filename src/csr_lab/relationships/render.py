@@ -93,6 +93,21 @@ def _family_line(graph: RelationshipGraph, node: GraphNode) -> str | None:
     return f"- **{node.label}**: revisions {order}" + (f", current {current.attributes.get('revision')}" if current else "")
 
 
+def library_tree(graph: RelationshipGraph) -> list[str]:
+    """Nested list of the library's folders and the analysed documents filed in them; [] without folders."""
+    by_folder: dict[str, list[str]] = defaultdict(list)
+    for n in graph.nodes:
+        if n.node_type == "document" and n.attributes.get("category"):
+            by_folder[n.attributes["category"]].append(n.label)
+    folders = sorted({"/".join(c.split("/")[: i + 1]) for c in by_folder for i in range(c.count("/") + 1)}, key=lambda c: [p.casefold() for p in c.split("/")])
+    out = []
+    for c in folders:
+        depth = c.count("/")
+        out.append("  " * depth + f"- **{c.rsplit('/', 1)[-1]}**")
+        out += ["  " * (depth + 1) + f"- {label}" for label in sorted(by_folder.get(c, []))]
+    return out
+
+
 def to_llm_markdown(
     graph: RelationshipGraph,
     *,
@@ -159,6 +174,9 @@ def to_llm_markdown(
             out.append(_doc_line(graph, node, len(by_doc.get(node.node_id, []))) + rid(node))
         return out
 
+    tree = library_tree(graph)
+    if tree:
+        lines += ["Grouped by who issued them; the library's own folders are listed under *Library folders* below.", ""]
     issuers = summarize_issuers(graph)
     if not issuers.has_issuers:
         lines += doc_lines(docs)
@@ -177,6 +195,8 @@ def to_llm_markdown(
             shown = ", ".join(f"{name(x)} → {name(y)}" for x, y in pairs[:4]) + (", …" if len(pairs) > 4 else "")
             lines.append(f"- {a} → {b}: {len(pairs)} document{'s' if len(pairs) != 1 else ''} ({shown})")
 
+    if tree:
+        lines += ["", "## Library folders (a nested folder is a sub-category of its parent)", "", *tree]
     lines += ["", "## Requirements and the documents they refer to", ""]
     for doc_id in sorted(by_doc, key=name):
         items = []

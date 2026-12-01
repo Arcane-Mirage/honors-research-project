@@ -15,6 +15,21 @@ from csr_lab.llm.interface import GenerationRequest, GenerationResponse, LLMProv
 from csr_lab.prompts import parse_input_payload
 from csr_lab.schemas import CaseGold
 
+# Who the documents are read for in tests that need customers (the shipped config names nobody).
+SAMPLE_READER = {
+    "enabled": True,
+    "supplier": "Acme Brakes",
+    "customers": [
+        {"name": "VWTB", "issuer": "TRATON", "aliases": ["VW T&B", "VW Truck & Bus"]},
+        {
+            "name": "Navistar", "issuer": "International Motors",
+            "aliases": ["International", "International Motors", "International Motors LLC"], "ambiguous_aliases": ["International"],
+        },
+        {"name": "Audi", "issuer": "Volkswagen Group", "aliases": ["AUDI AG"]},
+    ],
+    "non_customer_names": {"MAN": ["MAN Truck & Bus"], "Scania": ["Scania CV AB"]},
+}
+
 
 class ScriptedProvider(LLMProvider):
     """Returns responses from a function of (task, payload, attempt_index)."""
@@ -236,3 +251,57 @@ def write_rules_bundle(folder: Path) -> list[Path]:
     for path, text in zip(paths, (RULES_CSR, RULES_SPEC)):
         path.write_text(text, encoding="utf-8")
     return paths
+
+
+# ---------------------------------------------------------------------------
+# A small nested library: a base manual, a delta document that follows its structure, and a law
+# ---------------------------------------------------------------------------
+
+BASE_DOC = """\
+HALVARD GROUP
+Halvard Base Manual
+Document ID: HVG-BASE-100
+Revision: A
+
+1 Records
+1.1 The supplier shall keep all quality records for ten years.
+
+2 Shipping
+Shipping labels shall follow Standard HVG-LBL-050.
+"""
+DELTA_DOC = """\
+HALVARD MOTORS
+Halvard Delta Standard
+Document ID: HVG-DELTA-200
+Revision: B
+
+0 Scope
+This document is following the Halvard Base Manual document structure.
+
+1 Records
+1.1 The supplier shall keep all quality records for at most three years.
+
+2 Shipping
+See Halvard Base Manual. No additional requirements.
+"""
+LAW_DOC = """\
+Official Journal of the European Union
+DIRECTIVE 2099/1/EC OF THE EUROPEAN PARLIAMENT AND OF THE COUNCIL
+on test vehicles
+
+1 Scope
+1.1 Member States shall ensure that tests are carried out.
+"""
+
+
+def write_pdf(path, text: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(make_pdf([text.splitlines()]))
+    return path
+
+
+def build_library(library, tmp_path, config, **options):
+    """Build ``tmp_path/g.json`` from a library with the `relationships` strategy."""
+    from csr_lab.pipelines.graph_build import build_graph
+
+    return build_graph(library, config=config, strategy="relationships", graph_path=tmp_path / "g.json", output_root=tmp_path / "out", **options)

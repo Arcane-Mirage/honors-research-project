@@ -6,7 +6,7 @@ Issuer classification (extraction/issuers.py) and issuer groups (relationships/i
 from __future__ import annotations
 
 import pytest
-from helpers import ScriptedProvider
+from helpers import SAMPLE_READER, ScriptedProvider
 
 from csr_lab.config import load_config
 from csr_lab.extraction.issuers import IssuerCatalog
@@ -96,7 +96,7 @@ def test_seed_patterns(text, issuer):
 
 
 def test_answers_match_names_leniently_and_new_issuers_are_added():
-    catalog = IssuerCatalog(specs=load_config().issuers.known)
+    catalog = IssuerCatalog(specs=load_config(overrides={"system_prompt": SAMPLE_READER}).issuers.known)
     assert catalog.resolve("european standards") == "European Standards (EN/DIN)"  # without its parenthesis
     assert catalog.resolve("ISO") == "ISO/IEC"  # an alias
     assert catalog.resolve("Traton Group") == "TRATON"
@@ -112,13 +112,9 @@ def test_answers_match_names_leniently_and_new_issuers_are_added():
 def test_every_customer_belongs_to_an_issuer():
     from csr_lab.config import apply_experiment, load_experiment
 
-    cfg = load_config()
-    issuers = {i.name for i in cfg.issuers.known}
-    assert {c.name: c.issuer for c in cfg.system_prompt.customers} == {
-        "VWTB": "TRATON", "Navistar": "International Motors",  # MAN and Scania: issuers only, not customers
-        **dict.fromkeys(["Volkswagen", "Audi", "Porsche", "ŠKODA AUTO", "Bentley", "SEAT"], "Volkswagen Group"),
-    }
-    assert all(c.issuer in issuers for c in cfg.system_prompt.customers)
+    cfg = load_config(overrides={"system_prompt": SAMPLE_READER})
+    assert {c.name: c.issuer for c in cfg.system_prompt.customers} == {"VWTB": "TRATON", "Navistar": "International Motors", "Audi": "Volkswagen Group"}
+    assert all(c.issuer in {i.name for i in cfg.issuers.known} for c in cfg.system_prompt.customers)
     assert "TRATON" not in cfg.system_prompt.customer_names  # an issuer need not be a customer
     # A dataset's reader names its own customer: it becomes an issuer when it is not one yet
     exp = apply_experiment(cfg, load_experiment("demo_mock"))
@@ -365,6 +361,7 @@ Scania: Packaging shall follow Standard SCA 4172.
 
 
 def test_reference_to_another_customers_standard_in_unlabelled_text_is_flagged(tmp_path, config):
+    config = config.model_copy(update={"system_prompt": load_config(overrides={"system_prompt": SAMPLE_READER}).system_prompt})
     path = tmp_path / "cvs901.txt"
     path.write_text(LABELLED_CSR, encoding="utf-8")
     result = run_analysis(load_bundle([path]), strategy=_staged(), config=config)

@@ -31,7 +31,9 @@ from csr_lab.config import SystemPromptSettings
 VERSION = "system_prompt.v4"
 
 # Tasks that decide what applies to the supplier. Chunking and reference merging do not get it.
-TASKS = frozenset({"single_pass_extraction", "reference_extraction", "reference_verification", "conflict_analysis"})
+TASKS = frozenset(
+    {"single_pass_extraction", "reference_extraction", "reference_verification", "conflict_analysis", "requirement_summary", "conflict_confirmation"}
+)
 
 SUPPLIER_ROLE = "You read these documents for {supplier}, a direct supplier. Its customers include {customers}."
 SCOPE = "Report only obligations of {supplier}; obligations of {supplier}'s own suppliers are out of scope."

@@ -69,6 +69,8 @@ class MockProvider(LLMProvider):
             "reference_merging": self._merge_labels,
             "reference_alias_check": self._alias_check,
             "issuer_classification": self._issuers,
+            "requirement_summary": self._summaries,
+            "conflict_confirmation": self._confirm,
         }.get(request.task)
         if handler is None:
             raise ValueError(f"mock provider has no behaviour for task {request.task!r}")
@@ -271,6 +273,29 @@ class MockProvider(LLMProvider):
                     answer = opt["option_id"]
             decisions.append({"candidate_id": cand["candidate_id"], "same_document_as": answer, "reason": "name matches" if answer else "no clear match"})
         return {"decisions": decisions}
+
+    def _summaries(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """First sentence as the summary; every sentence with a modal verb as an obligation."""
+        out = []
+        for r in payload.get("requirements", []):
+            sentences = [s for s in re.split(r"(?<=[.!?])\s+", r["text"].strip()) if s]
+            duties = [s for s in sentences if re.search(r"\b(shall|must)\b", s)]
+            out.append(
+                {
+                    "key": r["key"],
+                    "kind": "requirement" if duties else "information",
+                    "summary": " ".join((sentences or [""])[0].split()),
+                    "obligations": [{"statement": " ".join(s.split()), "quoted_text": s} for s in duties],
+                }
+            )
+        return {"results": out}
+
+    def _confirm(self, payload: dict[str, Any]) -> dict[str, Any]:
+        out = []
+        for c in payload.get("conflicts", []):
+            again = rules.assess_pair(c["A"]["text"], "A", c["B"]["text"], "B")
+            out.append({"key": c["key"], "verdict": "conflict" if again else "not_a_conflict", "reason": "mock check"})
+        return {"results": out}
 
     def _issuers(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Answers from the mock's own knowledge (``mock_rules.ISSUER_KNOWLEDGE``); a name that is not

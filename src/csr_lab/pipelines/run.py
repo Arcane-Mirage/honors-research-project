@@ -104,10 +104,12 @@ def run_analysis(
     return result
 
 
-def load_inputs(paths: list[str | Path], config: AppConfig) -> tuple[list[InputDocument], DocumentRegistry | None]:
+def load_inputs(paths: list[str | Path], config: AppConfig, root: str | Path | None = None) -> tuple[list[InputDocument], DocumentRegistry | None]:
     """Load a bundle as ``run_analysis`` expects it: the documents, with the ``documents.yaml``
-    next to them applied when ``processing.document_registry`` is on, and that registry."""
-    registry = (load_registry(expand_inputs(paths)) or None) if config.processing.document_registry else None
+    next to them (``root``: of every folder up to the library folder) applied when
+    ``processing.document_registry`` is on, and that registry."""
+    root = root or next((p for p in map(Path, paths) if p.is_dir()), None)  # a folder: the library
+    registry = (load_registry(expand_inputs(paths), root) or None) if config.processing.document_registry else None
     return load_bundle(paths, registry=registry, **processing_load_options(config.processing)), registry
 
 

@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from csr_lab.config import (
+    AUTO_MODEL,
     DEFAULT_LLMS_PATH,
     DEMO_DOCUMENTS,
     DEMO_GRAPH,
@@ -514,13 +515,19 @@ def cmd_llm_check(args: argparse.Namespace) -> int:
         profile = args.llm or default_llm_profile()
         print(f"profile: {profile or '(none: configs/default.yaml llm settings)'}")
         config = load_config(args.config, _llm_overrides(args), llm_profile=profile)
-        if config.llm.provider != "mock" and _print_served_models(config) is None:
+        if problems := config.llm.connection_problems():
+            print(f"error: {'; '.join(problems)}", file=sys.stderr)
+            return 1
+        # A named model needs no list (some services list every model they sell).
+        local = any(h in (config.llm.base_url or "") for h in ("localhost", "127.0.0.1"))
+        if config.llm.provider != "mock" and (local or config.llm.model == AUTO_MODEL) and _print_served_models(config) is None:
             return 1
         try:
             config = _resolve_model(config)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+    config.llm.max_transport_retries = min(config.llm.max_transport_retries, 1)  # a check should fail quickly
     provider = create_provider(config.llm)
     print(json.dumps(provider.describe(), indent=2, default=str))
     if provider.is_mock:
@@ -609,7 +616,9 @@ def cmd_llms(args: argparse.Namespace) -> int:
 
 
 def cmd_build_graph(args: argparse.Namespace) -> int:
-    from csr_lab.pipelines.graph_build import build_graph, file_sha256, files_outside_pool, plan_bundles
+    from csr_lab.ingestion.loader import load_document, processing_load_options
+    from csr_lab.pipelines.graph_build import build_graph
+    from csr_lab.pipelines.library import file_sha256, files_outside_pool, plan_bundles, reference_only_reason
     from csr_lab.relationships.store import GraphStore
 
     _register_yaml_strategies(args.experiments)
@@ -621,20 +630,40 @@ def cmd_build_graph(args: argparse.Namespace) -> int:
         print("no folder given (argument or `input:` in the config): using the synthetic demo documents", file=sys.stderr)
     use = config.graph_store.use if args.use_graph is None else args.use_graph
     update = config.graph_store.update if args.update_graph is None else args.update_graph
+    if args.analyze_all:
+        config.graph_store.reference_only = type(config.graph_store.reference_only)()
     bundles = plan_bundles(folder, args.group, config.input_formats)
     if not bundles:
         print(f"no {'/'.join(config.input_formats)} files in {folder}", file=sys.stderr)
         return 1
-    known = GraphStore.load(graph).known_file_hashes() if graph.is_file() else set()
+    known = GraphStore.load(graph).known_file_hashes(complete_only=args.retry_incomplete) if graph.is_file() else set()
     print(f"graph:  {graph} ({'exists' if graph.is_file() else 'new'}; {'used' if use else 'not used'} as context, {'updated' if update else 'NOT updated'})", file=sys.stderr)
     print(f"folder: {folder} ({len(bundles)} bundles, grouped by {args.group})", file=sys.stderr)
     if args.dry_run:
+        total = 0
         for b in bundles:
-            done = not args.force and all(file_sha256(f) in known for f in b.files)
-            print(f"  {'skip' if done else 'run '}  {b.name}: {', '.join(f.name for f in b.files)}")
+            leaf = {f: r for f in b.files if (r := reference_only_reason(f, folder, config))}
+            run = [f for f in b.files if f not in leaf and (args.force or file_sha256(f) not in known)]
+            indent = "    " * b.category.count("/")
+            print(f"  {indent}{b.category or b.name}/")
+            for f in b.files:
+                if f in leaf:
+                    print(f"  {indent}    leaf  {f.name} ({leaf[f]})")
+                    continue
+                words = ""
+                if f in run:
+                    doc = load_document(f, **processing_load_options(config.processing))
+                    n = len((doc.text or "").split())
+                    total += n
+                    words = f" ({n:,} words)" if n else f" (NO TEXT: {doc.parse_status}; {'; '.join(doc.warnings)[:120]})"
+                print(f"  {indent}    {'run ' if f in run else 'skip'}  {f.name}{words}")
+        print(f"  to analyse: {total:,} words (about {total * 4 // 3:,} tokens to read once; a run reads each part several times)")
         for f in files_outside_pool(folder, config.input_formats):
             print(f"  out   {f.relative_to(folder)} (not in the data pool; still a node if referenced)")
         return 0
+    if problems := config.llm.connection_problems():
+        print(f"error: {'; '.join(problems)}", file=sys.stderr)
+        return 1
     config = _resolve_model(config)
     _print_llm(config)
     outcome = build_graph(
@@ -650,13 +679,55 @@ def cmd_build_graph(args: argparse.Namespace) -> int:
         views=not args.no_views,
         output_root=Path(args.output_dir) if args.output_dir else None,
         progress=(lambda m: print(f"  {m}", file=sys.stderr)) if not args.quiet else None,
+        retry_incomplete=args.retry_incomplete,
+        max_tokens=args.max_tokens,
     )
+    print(f"tokens used: {outcome.summary['tokens_used']:,}")
+    if outcome.summary["incomplete_files"]:
+        print(f"INCOMPLETE ({len(outcome.summary['incomplete_files'])} files): run the same command with --retry-incomplete")
     print(f"report: {outcome.out_dir / 'build_report.md'}")
     for path in outcome.view_paths:
         print(f"view:   {path}")
     if config.llm.provider == "mock":
         print("note: offline mock model (not real LLM output); use --llm lmstudio for a real model", file=sys.stderr)
     return 0 if not any(r["status"] in ("error", "failed") for r in outcome.rows) else 1
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    """Requirement-by-requirement summary and potential conflicts of one document, from a saved graph."""
+    from datetime import datetime
+
+    from csr_lab.llm.interface import LLMProviderError
+    from csr_lab.pipelines.graph_build import _safe
+    from csr_lab.pipelines.review import review_document
+    from csr_lab.pipelines.review_output import write_review
+    from csr_lab.relationships.store import GraphStore
+
+    try:
+        config = _load(args)
+        if args.max_tokens:
+            config.llm.max_run_tokens = args.max_tokens
+        path = Path(args.graph) if args.graph else config.resolve_path(config.graph_store.path)
+        if not path.is_file():
+            raise ValueError(f"no graph at {path}; build it first with `csr-lab build-graph`")
+        _print_llm(config)
+        review = review_document(
+            GraphStore.load(path), args.document, config, conflicts=not args.no_conflicts, confirm=not args.no_confirm, max_pairs=args.max_pairs,
+            progress=lambda m: print(f"  {m}", file=sys.stderr),
+        )
+    except (ValueError, LLMProviderError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    out = Path(args.out_dir) if args.out_dir else config.resolve_path(config.output_dir) / "reviews" / f"{datetime.now().astimezone():%Y%m%dT%H%M%S}-{_safe(review.identifier)}"
+    for p in write_review(review, out):
+        print(p)
+    i = review.info
+    print(f"{len(review.requirements)} requirements, {len(review.conflicts)} potential conflicts, {i['llm_calls']} calls ({i['failed_calls']} failed), {i['tokens']:,} tokens")
+    if i["problems"]:
+        print(f"NOT DONE ({len(i['problems'])}): see the top of review.md")
+    if i["provider"] == "mock":
+        print("note: offline mock model (not real LLM output)", file=sys.stderr)
+    return 1 if i["llm_calls"] and i["failed_calls"] == i["llm_calls"] else 0
 
 
 def cmd_graph_context(args: argparse.Namespace) -> int:
@@ -767,14 +838,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_analyze)
 
     p = sub.add_parser("build-graph", help="analyse a folder of PDFs and build up a saved graph")
-    p.add_argument("folder", nargs="?", help="folder to read; subfolders are bundles (default: `input:` in the config, else the synthetic demo PDFs into graphs/demo.json)")
+    p.add_argument("folder", nargs="?", help="folder to read, with subfolders at any depth (a nested folder is a sub-category of its parent) (default: `input:` in the config, else the synthetic demo PDFs into graphs/demo.json)")
     graph_args(p, "default: graph_store.path in the config, graphs/main.json")
     system_prompt_arg(p)
     p.add_argument("--strategy", default="graph_assisted")
     p.add_argument("--group", choices=["folder", "file", "all"], default="folder",
-                   help="folder: each subfolder is one bundle, loose files another; file: one file at a time; all: one bundle")
+                   help="folder: every folder with documents is one bundle, at any depth; file: one file at a time; all: one bundle")
     p.add_argument("--force", action="store_true", help="re-analyse files that are already in the graph")
-    p.add_argument("--dry-run", action="store_true", help="show which bundles would run or be skipped; no model calls")
+    p.add_argument("--dry-run", action="store_true", help="show which files would run, be skipped or stay leaf nodes, with word counts; no model calls")
+    p.add_argument("--retry-incomplete", action="store_true", help="also analyse files again whose last analysis had gaps (failed model calls)")
+    p.add_argument("--max-tokens", type=int, metavar="N", help="stop once about N tokens (input + output) were used; run again to continue")
+    p.add_argument("--analyze-all", action="store_true", help="analyse laws too (default: graph_store.reference_only keeps them as leaf nodes)")
     p.add_argument("--no-views", action="store_true", help="do not write the .overview.mmd / .detail.mmd / .llm.md views")
     p.add_argument("--seed", type=int)
     p.add_argument("--output-dir", help="where the build report goes (default: outputs/graph_builds/)")
@@ -782,6 +856,19 @@ def build_parser() -> argparse.ArgumentParser:
     llm_args(p)
     common(p)
     p.set_defaults(func=cmd_build_graph)
+
+    p = sub.add_parser("review", help="one document of a saved graph: a summary of every requirement, and potential conflicts (the graph is the guide; nothing is extracted again)")
+    p.add_argument("document", help="identifier or title, e.g. CVS10")
+    p.add_argument("--graph", metavar="PATH", help="saved graph (default: graph_store.path in the config)")
+    p.add_argument("--out-dir", help="where the files go (default: outputs/reviews/<time>-<document>/)")
+    p.add_argument("--no-conflicts", action="store_true", help="summaries only")
+    p.add_argument("--no-confirm", action="store_true", help="skip the second look at flagged conflicts")
+    p.add_argument("--max-pairs", type=int, default=160, help="most pairs checked inside the document, and most with other documents (default: 160 each)")
+    p.add_argument("--max-tokens", type=int, metavar="N", help="stop once about N tokens were used")
+    llm_args(p)
+    system_prompt_arg(p)
+    common(p)
+    p.set_defaults(func=cmd_review)
 
     p = sub.add_parser("issuer-eval", help="score issuer classification (llm / hybrid / rules) against the issuer: labels in documents.yaml")
     p.add_argument("inputs", nargs="+", help="files or folders of one bundle, with a documents.yaml that has issuer: labels")

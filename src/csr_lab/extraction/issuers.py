@@ -135,6 +135,7 @@ class DocumentForIssuer:
     header: str | None = None  # first text of an input document
     context: str | None = None  # a sentence citing a referenced document
     is_input: bool = False
+    folder: str | None = None  # library folder of an input document, a hint
     registry_issuer: str | None = None
 
     def rule_texts(self) -> list[str]:
@@ -160,6 +161,7 @@ def collect_documents(
     for d in documents:
         e = entry(d.document_id, d.canonical_identifier)
         e.is_input = True
+        e.folder = e.folder or d.category
         e.names = list(dict.fromkeys([*e.names, *(n for n in [d.title, *d.aliases] if n)]))
         if d.issuer and d.issuer_source == "registry":
             e.registry_issuer = d.issuer
@@ -257,6 +259,7 @@ def classify_entries(ctx: PipelineContext, entries: list[DocumentForIssuer]) -> 
                     "key": k,
                     "identifier": e.identifier,
                     "names": e.names,
+                    **({"folder": e.folder} if e.folder else {}),
                     **({"header": e.header} if e.is_input and e.header else {}),
                     **({"context": e.context} if e.context and not (e.is_input and e.header) else {}),
                 }

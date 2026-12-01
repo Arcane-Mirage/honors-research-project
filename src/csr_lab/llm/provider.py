@@ -50,12 +50,31 @@ from csr_lab.llm.interface import (
 
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 _RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504}
+MAX_RETRY_WAIT = 120.0  # seconds
+
+
+def require_connection(settings: LLMSettings) -> None:
+    """Stop before any request when a profile is not filled in."""
+    if problems := settings.connection_problems():
+        raise LLMProviderError("; ".join(problems))
+
+
+def retry_wait(response: httpx.Response | None, attempt: int, backoff: float) -> float:
+    """Seconds before retry ``attempt`` (1, 2, ...): what the server asks for (rate limits), else doubling."""
+    if response is not None:
+        for header, scale in (("retry-after-ms", 1000.0), ("retry-after", 1.0)):
+            try:
+                return min(float(response.headers[header]) / scale, MAX_RETRY_WAIT)
+            except (KeyError, ValueError):
+                continue
+    return min(backoff * 2 ** (attempt - 1), 60.0)
 
 
 class OpenAICompatibleProvider(LLMProvider):
     is_mock = False
 
     def __init__(self, settings: LLMSettings, client: httpx.Client | None = None):
+        require_connection(settings)
         self.base_url = (settings.base_url or DEFAULT_OPENAI_BASE_URL).rstrip("/")
         self._client = client or httpx.Client(timeout=settings.timeout_seconds)
         if settings.model == AUTO_MODEL:  # the CLI resolves this earlier; library callers may not
@@ -106,9 +125,11 @@ class OpenAICompatibleProvider(LLMProvider):
         params = dict(self.settings.query_params) or None
 
         last_error = "unknown error"
+        last_response: httpx.Response | None = None
         for attempt in range(self.settings.max_transport_retries + 1):
             if attempt:
-                time.sleep(min(self.settings.retry_backoff_seconds * 2 ** (attempt - 1), 30))
+                time.sleep(retry_wait(last_response, attempt, self.settings.retry_backoff_seconds))
+            last_response = None
             headers = {"Content-Type": "application/json", **self.auth.headers()}
             try:
                 response = self._client.post(url, json=payload, headers=headers, params=params)
@@ -124,6 +145,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 last_error = f"HTTP 401: {response.text[:300]}"
                 continue
             if response.status_code in _RETRY_STATUS:
+                last_response = response
                 last_error = f"HTTP {response.status_code}: {response.text[:300]}"
                 continue
             if response.status_code in (400, 422) and "response_format" in payload:
@@ -226,6 +248,7 @@ def list_models(settings: LLMSettings, client: httpx.Client | None = None) -> tu
     """
     if settings.provider != "openai_compatible":
         return [ServedModel(model_id=settings.model, loaded=True)], "mock"
+    require_connection(settings)
     base = (settings.base_url or DEFAULT_OPENAI_BASE_URL).rstrip("/")
     own = client is None
     client = client or httpx.Client(timeout=min(settings.timeout_seconds, 15))

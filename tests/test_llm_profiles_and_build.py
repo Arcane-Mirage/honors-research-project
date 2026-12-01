@@ -21,7 +21,8 @@ from csr_lab.config import (
 )
 from csr_lab.llm.interface import LLMProviderError
 from csr_lab.llm.provider import OpenAICompatibleProvider, choose_model, list_models, resolve_model
-from csr_lab.pipelines.graph_build import build_graph, files_outside_pool, plan_bundles, view_paths_for
+from csr_lab.pipelines.graph_build import build_graph, view_paths_for
+from csr_lab.pipelines.library import files_outside_pool, plan_bundles
 from csr_lab.pipelines.run import run_analysis
 from csr_lab.relationships.builder import graph_from_result
 from csr_lab.relationships.queries import to_mermaid
@@ -256,3 +257,38 @@ def test_without_a_folder_the_demo_documents_and_demo_graph_are_used(capsys):
     err = capsys.readouterr().err
     assert "synthetic demo documents" in err
     assert "graphs/demo.json" in err and "data/synthetic/pdf/documents" in err  # never the real graph
+
+
+# -- personal settings -------------------------------------------------------------------
+
+
+def test_env_file_saved_by_notepad_is_read(tmp_path, monkeypatch):
+    monkeypatch.delenv("CSR_TEST_BOM", raising=False)
+    (tmp_path / ".env").write_bytes(b"\xef\xbb\xbfCSR_TEST_BOM=value\r\n")
+    from csr_lab.config import load_dotenv
+
+    load_dotenv(tmp_path / ".env")
+    import os
+
+    assert os.environ.pop("CSR_TEST_BOM") == "value"
+
+
+def test_local_files_are_laid_over_the_shipped_ones(tmp_path, monkeypatch):
+    import csr_lab.config as settings
+
+    (tmp_path / "default.yaml").write_text("system_prompt: {enabled: false}\nllm: {temperature: 0.5}\n", encoding="utf-8")
+    (tmp_path / "default.local.yaml").write_text("system_prompt: {enabled: true, supplier: Mine}\n", encoding="utf-8")
+    (tmp_path / "llms.yaml").write_text("default: mock\nprofiles: {mock: {provider: mock}}\n", encoding="utf-8")
+    (tmp_path / "llms.local.yaml").write_text("profiles: {mine: {model: m1}}\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "DEFAULT_CONFIG_PATH", tmp_path / "default.yaml")
+    monkeypatch.setattr(settings, "DEFAULT_LLMS_PATH", tmp_path / "llms.yaml")
+    assert settings.load_config().system_prompt.enabled is False  # tests never read anybody's own settings
+    monkeypatch.setattr(settings, "USE_LOCAL_FILES", True)
+    config = settings.load_config(llm_profile="mine")
+    assert (config.system_prompt.supplier, config.llm.model, config.llm.temperature) == ("Mine", "m1", 0.5)
+    assert sorted(settings.load_llm_profiles()["profiles"]) == ["mine", "mock"]
+
+
+def test_the_shipped_config_names_no_supplier_or_customer():
+    prompt = load_config().system_prompt
+    assert (prompt.enabled, prompt.customers, prompt.non_customer_names) == (False, [], {})
