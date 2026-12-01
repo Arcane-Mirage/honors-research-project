@@ -149,12 +149,13 @@ class PageSpan(_Model):
 
 
 class DocumentImage(_Model):
-    """An image of an input PDF (``ingestion/images.py``): a figure on a page, shown to the model
-    with the chapters on that page. Only metadata is stored; the bytes are read from the file
-    when a prompt needs them."""
+    """An image of an input document (``ingestion/images.py``), shown to the model with its chapter:
+    a PDF figure with the chapters on its page, a Word figure with the chapter containing its
+    position. Only metadata is stored; the bytes are read from the file when a prompt needs them."""
 
     image_id: str
-    page_number: int = Field(ge=1)
+    page_number: int | None = Field(default=None, ge=1, description="PDF: the page it is printed on")
+    offset: int | None = Field(default=None, ge=0, description="Word: where it stands in the text (its '[image]' mark)")
     sha256: str
     width: int
     height: int
@@ -247,7 +248,7 @@ class InputDocument(_Model):
     source_path: str | None = Field(default=None, description="Path of the file relative to the library.")
     revision: str | None = None
     effective_date: str | None = Field(default=None, description="As stated in the header; ISO dates are used to order revisions.")
-    format: Literal["txt", "pdf", "json"]
+    format: Literal["txt", "pdf", "json", "docx"]
     sha256: str
     char_count: int
     pages: list[PageSpan] = Field(default_factory=list)

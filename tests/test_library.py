@@ -25,7 +25,7 @@ def test_every_folder_with_documents_is_a_category_parents_first(library):
         ("Customers/Zeta Base/deep/er", "Customers/Zeta Base/deep/er", 1),
         ("Laws", "Laws", 1),
     ]
-    assert [f.name for f in files_outside_pool(library, [".pdf"])] == ["notes.docx"]  # nothing is dropped silently
+    assert [f.name for f in files_outside_pool(library, [".pdf"])] == ["notes.xlsx"]  # nothing is dropped silently
     assert len(plan_bundles(library, "all", [".pdf"])[0].files) == 4
     assert [b.name for b in plan_bundles(library, "file", [".pdf"])][1] == "Customers/Alpha/delta"
 

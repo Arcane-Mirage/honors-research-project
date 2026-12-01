@@ -111,5 +111,5 @@ def library(tmp_path) -> Path:
     write_pdf(root / "Customers" / "Zeta Base" / "deep" / "er" / "base.pdf", BASE_DOC)
     write_pdf(root / "Customers" / "Alpha" / "delta.pdf", DELTA_DOC)
     write_pdf(root / "Laws" / "directive.pdf", LAW_DOC)
-    (root / "Customers" / "Alpha" / "notes.docx").write_text("x")
+    (root / "Customers" / "Alpha" / "notes.xlsx").write_text("x")
     return root

@@ -209,7 +209,7 @@ graph_store:
     folders: []                      # or its folder, e.g. [Legislation, '*/Laws']
 
 input: null          # folder `csr-lab build-graph` reads when none is given; null: the synthetic demo PDFs
-input_formats: [.pdf]  # the data pool: other files are skipped (they still become nodes when referenced)
+input_formats: [.pdf, .docx]  # the data pool: other files are skipped (they still become nodes when referenced)
 
 output_dir: outputs
 database_path: outputs/experiments.sqlite

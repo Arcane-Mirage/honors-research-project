@@ -43,7 +43,7 @@ _NOT_DOCUMENTS = {"README.md", "documents.yaml", "documents.yml"}  # the registr
 
 
 def _files_in(folder: Path) -> list[Path]:
-    return sorted(f for f in folder.iterdir() if f.is_file() and not f.name.startswith(".") and f.name not in _NOT_DOCUMENTS)
+    return sorted(f for f in folder.iterdir() if f.is_file() and not f.name.startswith((".", "~$")) and f.name not in _NOT_DOCUMENTS)  # ~$: Word lock files
 
 
 def _walk(folder: Path, seen: set[Path] | None = None) -> list[Path]:

@@ -573,7 +573,7 @@ class AppConfig(_Settings):
         "Empty: the synthetic demo documents (DEMO_DOCUMENTS), into their own graph (DEMO_GRAPH).",
     )
     input_formats: list[str] = Field(
-        default_factory=lambda: [".pdf"],
+        default_factory=lambda: [".pdf", ".docx"],
         description="File types `build-graph` analyses (the data pool). Other files are skipped; they still "
         "become document nodes when an analysed document references them.",
     )

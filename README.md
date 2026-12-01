@@ -425,9 +425,12 @@ the new ones (`--force` redoes them). The graph is saved after each bundle. Each
 `outputs/graph_builds/<time>-<graph>/build_report.md` (graph size before/after, and per bundle:
 requirements, references, conflicts, nodes/edges added, model calls, tokens, seconds).
 
-**What goes in.** Only PDFs form the data pool (`input_formats: [.pdf]`); other files are
-listed as skipped in the build report. Any document an analysed document references becomes a
-node, also when it is not a PDF or nobody has it ("referenced only, content not provided").
+**What goes in.** PDFs and Word documents form the data pool (`input_formats: [.pdf, .docx]`;
+old binary `.doc` files are not read: save them as `.docx`); other files are listed as skipped
+in the build report. Word text is rendered with its automatic heading numbers written out, so
+chapters are found as in a PDF (`ingestion/docx.py`). Any document an analysed document
+references becomes a node, also when it is not in the pool or nobody has it ("referenced only,
+content not provided").
 
 **Adding to a finished graph.** The graph is meant to be built once and then amended. When a
 new bundle is analysed with `--use-graph` (the default), graph-assisted strategies also check

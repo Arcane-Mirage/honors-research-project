@@ -12,7 +12,8 @@ its pages are listed as ``InputDocument.images`` (metadata only: page, size, has
 
 A chapter's figures are the images on the pages it spans (``page_start`` .. ``page_end``). A
 page shared by two chapters gives its figures to both: the PDF does not say which of the two
-a figure belongs to. ``figures_for_units`` collects the figures of the units in one prompt, up
+a figure belongs to. Word documents have no pages: a figure belongs to the chapter whose text
+contains its ``[image]`` mark (``DocumentImage.offset``, ``docx.py``; ``list_docx_figures``). ``figures_for_units`` collects the figures of the units in one prompt, up
 to ``max_per_call``, and labels them (``FIG1``, ``FIG2``, ...) so the prompt can say which unit
 each one belongs to. The bytes are read from the file only then (``_file_images``, cached for
 a few files), so a large library is never held in memory.
@@ -138,9 +139,42 @@ def _page_images(path: Path) -> tuple[list[list[_RawImage]], int]:
 
 @lru_cache(maxsize=4)
 def _file_images(path: str, mtime: float) -> dict[str, bytes]:
-    """Every image of a file by content hash (cached per file version)."""
+    """Every image of a file (PDF or Word) by content hash (cached per file version)."""
+    if Path(path).suffix.lower() == ".docx":
+        from csr_lab.ingestion.docx import media_bytes
+
+        return {hashlib.sha256(data).hexdigest(): data for data in media_bytes(path).values()}
     pages, _ = _page_images(Path(path))
     return {img.sha256: img.data for page in pages for img in page}
+
+
+def list_docx_figures(path: Path, figures: list, settings: ImageSettings) -> tuple[list[DocumentImage], list[str]]:
+    """The figures of a Word document (``docx.DocxFigure``: position and zip member), without small ones."""
+    image_mod = _pil()
+    from csr_lab.ingestion.docx import media_bytes
+
+    data = media_bytes(path, sorted({f.part for f in figures}))
+    out: list[DocumentImage] = []
+    small = unreadable = 0
+    for n, fig in enumerate(figures, start=1):
+        raw = data.get(fig.part)
+        try:
+            with image_mod.open(io.BytesIO(raw)) as img:  # type: ignore[arg-type]
+                width, height = img.size
+                mime = "image/jpeg" if img.format == "JPEG" else "image/png"
+        except Exception:  # noqa: BLE001 - EMF/WMF drawings and damaged files: left out
+            unreadable += 1
+            continue
+        if min(width, height) < settings.min_pixels:
+            small += 1
+            continue
+        out.append(DocumentImage(image_id=f"IMG-{n:03d}", offset=fig.offset, sha256=hashlib.sha256(raw).hexdigest(), width=width, height=height, mime=mime))  # type: ignore[arg-type]
+    warnings = []
+    if unreadable:
+        warnings.append(f"{unreadable} images could not be read (e.g. EMF/WMF drawings) and are not shown to the model")
+    if small:
+        warnings.append(f"{small} images smaller than {settings.min_pixels} px are not shown to the model")
+    return out, warnings
 
 
 def image_bytes(file_path: str, sha256: str) -> bytes | None:
@@ -224,36 +258,55 @@ def unit_figures(ctx: Any, keyed: list[tuple[str, Any]]) -> tuple[dict[str, list
     were left out are noted in the run's warnings."""
     if not figures_enabled(ctx.config):
         return {}, []
-    units = [(key, r.document_id, r.page_start, r.page_end) for key, r in keyed]
+    units = [FigureUnit(key, r.document_id, r.page_start, r.page_end, r.start_offset, r.end_offset, r.chapter) for key, r in keyed]
     labels, images, notes = figures_for_units(ctx.sources.documents, units, ctx.config.processing.images)
     for note in notes:
         ctx.recorder.warn(f"chapter figures: {note}")
     return labels, images
 
 
+@dataclass(frozen=True)
+class FigureUnit:
+    """A unit in a prompt, as far as figures go: where it is in its document."""
+
+    key: str
+    document_id: str
+    page_start: int | None = None
+    page_end: int | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
+    chapter: str | None = None
+
+    def contains(self, fig: DocumentImage) -> bool:
+        if fig.offset is not None:  # Word: by position in the text
+            return self.start_offset is not None and self.end_offset is not None and self.start_offset <= fig.offset <= self.end_offset
+        if fig.page_number is None or self.page_start is None:
+            return False
+        return self.page_start <= fig.page_number <= (self.page_end if self.page_end is not None else self.page_start)
+
+
 def figures_for_units(
     documents: dict[str, InputDocument],
-    units: list[tuple[str, str, int | None, int | None]],
+    units: list[FigureUnit],
     settings: ImageSettings,
 ) -> tuple[dict[str, list[str]], list[PromptImage], list[str]]:
     """The figures of the units in one prompt.
 
-    ``units``: (key in the prompt, document ID, first page, last page). Returns the figure labels
-    per unit key, the images to send (at most ``max_per_call``; a figure on a page shared by two
-    units is sent once) and notes (figures left out).
+    Returns the figure labels per unit key, the images to send (at most ``max_per_call``; a
+    figure on a page shared by two units is sent once) and notes (figures left out).
     """
     labels: dict[str, list[str]] = {}
     images: list[PromptImage] = []
     by_figure: dict[tuple[str, str], str] = {}  # (document, image id) -> label
     notes: list[str] = []
     left_out = 0
-    for key, doc_id, first, last in units:
+    for unit in units:
+        key, doc_id = unit.key, unit.document_id
         doc = documents.get(doc_id)
-        if doc is None or not doc.images or not doc.file_path or first is None:
+        if doc is None or not doc.images or not doc.file_path:
             continue
-        last = last if last is not None else first
         for fig in doc.images:
-            if not first <= fig.page_number <= last:
+            if not unit.contains(fig):
                 continue
             ref = (doc_id, fig.image_id)
             if ref not in by_figure:
@@ -271,7 +324,8 @@ def figures_for_units(
                     continue
                 label = f"FIG{len(images) + 1}"
                 identifier = doc.canonical_identifier or doc_id
-                images.append(PromptImage(label=label, caption=f"{label}: figure on page {fig.page_number} of {identifier}", mime=mime, data=data))
+                where = f"on page {fig.page_number}" if fig.page_number is not None else f"in chapter {unit.chapter}" if unit.chapter else "in the text"
+                images.append(PromptImage(label=label, caption=f"{label}: figure {where} of {identifier}", mime=mime, data=data))
                 by_figure[ref] = label
             labels.setdefault(key, []).append(by_figure[ref])
     if left_out:

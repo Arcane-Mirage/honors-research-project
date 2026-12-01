@@ -87,7 +87,7 @@ from csr_lab.schemas import InputDocument, PageSpan
 if TYPE_CHECKING:
     from csr_lab.ingestion.transcription import PageTranscriber
 
-SUPPORTED_SUFFIXES = {".txt", ".pdf", ".json"}
+SUPPORTED_SUFFIXES = {".txt", ".pdf", ".json", ".docx"}
 _HEADER_SCAN_LINES = 25
 
 _DOC_ID_RE = re.compile(
@@ -554,6 +554,48 @@ def _page_list(pages: list[int]) -> str:
     return ", ".join(out)
 
 
+def load_docx_file(path: Path, registry_entry: RegistryEntry | None = None, images: ImageSettings | None = None) -> InputDocument:
+    """A Word document, rendered as text by ``ingestion/docx.py`` (numbering written out, tables as rows)."""
+    from csr_lab.ingestion.docx import read_docx
+
+    raw = path.read_bytes()
+    try:
+        content = read_docx(path)
+    except Exception as exc:  # noqa: BLE001 - zip and XML errors of damaged or mislabelled files
+        return InputDocument(
+            document_id=document_node_id(_identifier_from_filename(path)),
+            canonical_identifier=_identifier_from_filename(path),
+            identifier_source="filename",
+            filename=path.name,
+            format="docx",
+            sha256=_sha256(raw),
+            char_count=0,
+            parse_status="failed",
+            warnings=[f"Word document could not be read (only .docx is supported, not .doc): {str(exc)[:200]}"],
+            text="",
+        )
+    text = _normalise_newlines(content.text)
+    warnings = [*content.warnings, "requirement text is verbatim relative to the Word document's text as rendered by csr-lab "
+                "(automatic numbering written out, tables as ' | ' rows, footnotes after their paragraph)"]
+    status = "ok" if text.strip() else "unsupported"
+    if status == "unsupported":
+        warnings.append("Word document contains no text")
+    figures = []
+    if images is not None and images.chapter_figures and content.figures:
+        from csr_lab.ingestion.images import ImageSupportError, list_docx_figures
+
+        try:
+            figures, notes = list_docx_figures(path, content.figures, images)
+            warnings += notes
+        except ImageSupportError as exc:
+            warnings.append(f"figures not listed: {exc}")
+    doc = _build_document(
+        path=path, text=text, raw=raw, fmt="docx", parse_status=status, warnings=warnings,
+        running_lines=content.running_lines, registry_entry=registry_entry,
+    )
+    return doc.model_copy(update={"images": figures, "file_path": str(path.resolve())})
+
+
 def load_json_file(path: Path, registry_entry: RegistryEntry | None = None) -> InputDocument:
     """JSON input: {"identifier": ..., "title": ..., "revision": ..., "effective_date": ..., "text": ...}."""
     raw = path.read_bytes()
@@ -607,6 +649,8 @@ def load_document(
             transcriber=transcriber,
             transcription_unavailable=transcription_unavailable,
         )
+    if suffix == ".docx":
+        return load_docx_file(path, entry, images)
     if suffix == ".json":
         return load_json_file(path, entry)
     raise UnsupportedInputError(f"unsupported input type: {path.name} (supported: {sorted(SUPPORTED_SUFFIXES)})")
@@ -629,7 +673,7 @@ def expand_inputs(paths: list[str | Path]) -> list[Path]:
     for item in paths:
         p = Path(item)
         if p.is_dir():
-            found = (f for f in p.rglob("*") if f.is_file() and f.suffix.lower() in SUPPORTED_SUFFIXES)
+            found = (f for f in p.rglob("*") if f.is_file() and f.suffix.lower() in SUPPORTED_SUFFIXES and not f.name.startswith("~$"))  # ~$: Word lock files
             visible = (f for f in found if not any(part.startswith(".") for part in f.relative_to(p).parts))
             files.extend(sorted(visible, key=lambda f: (len(f.parts) > len(p.parts) + 1, f)))
         else:
