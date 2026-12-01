@@ -62,6 +62,8 @@ def _doc_line(graph: RelationshipGraph, node: GraphNode, n_requirements: int) ->
     title = _one_line(a.get("title") or a.get("document_name") or fa.get("title") or fa.get("document_name"))
     if title:
         parts.append(f'"{title}"')
+    if a.get("form_purpose"):
+        parts.append(f"blank form: {_one_line(a['form_purpose'])}")
     if a.get("analyzed") and a.get("has_chapters") is False:
         parts.append(f"analysed, no chapters ({len(a.get('passages') or [])} passages, no requirements)")
     elif a.get("analyzed"):

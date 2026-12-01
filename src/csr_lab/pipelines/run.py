@@ -12,6 +12,7 @@ from csr_lab.config import AppConfig
 from csr_lab.extraction.grounding import SourceIndex
 from csr_lab.extraction.normalization import NameIndex, canonical_input_identifier
 from csr_lab.ids import document_family_id
+from csr_lab.ingestion.forms import read_form_purposes
 from csr_lab.ingestion.loader import DocumentRegistry, expand_inputs, load_bundle, load_registry, processing_load_options
 from csr_lab.ingestion.transcription import make_transcriber
 from csr_lab.llm.interface import CallRecorder, LLMProvider, StructuredLLM
@@ -125,6 +126,7 @@ def load_inputs(paths: list[str | Path], config: AppConfig, root: str | Path | N
         stats = transcriber.recorder.stats(config.llm.pricing.input_usd_per_million_tokens, config.llm.pricing.output_usd_per_million_tokens)
         note = f"page transcription: {stats.llm_calls} model calls ({stats.llm_failed_calls} failed), about {stats.estimated_tokens:,} tokens"
         documents = [d.model_copy(update={"warnings": [*d.warnings, note]}) if d.transcribed_pages else d for d in documents]
+    documents = read_form_purposes(documents, config)  # Excel workbooks of blank forms (processing.spreadsheets)
     return documents, registry
 
 

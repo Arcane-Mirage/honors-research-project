@@ -448,7 +448,7 @@ def read_docx(path) -> DocxContent:
 
 
 def media_bytes(path, members: list[str] | None = None) -> dict[str, bytes]:
-    """Zip members (images) of a .docx by name."""
+    """Zip members (images) of a .docx or .xlsx by name; by default every file in its media folder."""
     with zipfile.ZipFile(path) as zf:
-        names = members if members is not None else [n for n in zf.namelist() if n.startswith("word/media/")]
+        names = members if members is not None else [n for n in zf.namelist() if n.startswith(("word/media/", "xl/media/"))]
         return {n: zf.read(n) for n in names if n in zf.namelist()}

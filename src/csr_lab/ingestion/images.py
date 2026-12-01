@@ -12,8 +12,9 @@ its pages are listed as ``InputDocument.images`` (metadata only: page, size, has
 
 A chapter's figures are the images on the pages it spans (``page_start`` .. ``page_end``). A
 page shared by two chapters gives its figures to both: the PDF does not say which of the two
-a figure belongs to. Word documents have no pages: a figure belongs to the chapter whose text
-contains its ``[image]`` mark (``DocumentImage.offset``, ``docx.py``; ``list_docx_figures``). ``figures_for_units`` collects the figures of the units in one prompt, up
+a figure belongs to. Word documents and Excel workbooks have no pages: a figure belongs to the unit
+whose text contains its ``[image]`` mark (``DocumentImage.offset``; ``docx.py``, ``xlsx.py``;
+``list_docx_figures``). ``figures_for_units`` collects the figures of the units in one prompt, up
 to ``max_per_call``, and labels them (``FIG1``, ``FIG2``, ...) so the prompt can say which unit
 each one belongs to. The bytes are read from the file only then (``_file_images``, cached for
 a few files), so a large library is never held in memory.
@@ -41,6 +42,7 @@ from csr_lab.config import ImageSettings
 from csr_lab.schemas import DocumentImage, InputDocument
 
 PILLOW_HINT = "PDF images need Pillow: `pip install pillow`"
+ZIP_SUFFIXES = (".docx", ".xlsx", ".xlsm")  # Office files: images are zip members
 
 
 class ImageSupportError(RuntimeError):
@@ -140,7 +142,7 @@ def _page_images(path: Path) -> tuple[list[list[_RawImage]], int]:
 @lru_cache(maxsize=4)
 def _file_images(path: str, mtime: float) -> dict[str, bytes]:
     """Every image of a file (PDF or Word) by content hash (cached per file version)."""
-    if Path(path).suffix.lower() == ".docx":
+    if Path(path).suffix.lower() in ZIP_SUFFIXES:
         from csr_lab.ingestion.docx import media_bytes
 
         return {hashlib.sha256(data).hexdigest(): data for data in media_bytes(path).values()}
@@ -148,15 +150,29 @@ def _file_images(path: str, mtime: float) -> dict[str, bytes]:
     return {img.sha256: img.data for page in pages for img in page}
 
 
-def list_docx_figures(path: Path, figures: list, settings: ImageSettings) -> tuple[list[DocumentImage], list[str]]:
-    """The figures of a Word document (``docx.DocxFigure``: position and zip member), without small ones."""
+def list_docx_figures(
+    path: Path, figures: list, settings: ImageSettings, groups: list[str] | None = None
+) -> tuple[list[DocumentImage], list[str]]:
+    """The figures of a Word document or Excel workbook (``docx.DocxFigure``: position and zip member),
+    without small ones. ``groups`` (Excel: the sheet of each figure): an image in at least
+    ``repeated_min_share`` of the groups (2 or more) is a logo and left out."""
     image_mod = _pil()
     from csr_lab.ingestion.docx import media_bytes
 
     data = media_bytes(path, sorted({f.part for f in figures}))
+    sha = {part: hashlib.sha256(raw).hexdigest() for part, raw in data.items()}
+    repeated: set[str] = set()  # by content: Excel often stores a logo once per sheet
+    if groups:
+        in_groups: dict[str, set[str]] = {}
+        for fig, group in zip(figures, groups, strict=True):
+            in_groups.setdefault(sha.get(fig.part, fig.part), set()).add(group)
+        needed = max(2, int(settings.repeated_min_share * len(set(groups)) + 0.999))
+        repeated = {key for key, found in in_groups.items() if len(found) >= needed}
     out: list[DocumentImage] = []
     small = unreadable = 0
     for n, fig in enumerate(figures, start=1):
+        if sha.get(fig.part, fig.part) in repeated:
+            continue
         raw = data.get(fig.part)
         try:
             with image_mod.open(io.BytesIO(raw)) as img:  # type: ignore[arg-type]
@@ -170,6 +186,8 @@ def list_docx_figures(path: Path, figures: list, settings: ImageSettings) -> tup
             continue
         out.append(DocumentImage(image_id=f"IMG-{n:03d}", offset=fig.offset, sha256=hashlib.sha256(raw).hexdigest(), width=width, height=height, mime=mime))  # type: ignore[arg-type]
     warnings = []
+    if repeated:
+        warnings.append(f"{len(repeated)} images repeated on many sheets (logos) are not shown to the model")
     if unreadable:
         warnings.append(f"{unreadable} images could not be read (e.g. EMF/WMF drawings) and are not shown to the model")
     if small:

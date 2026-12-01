@@ -1,6 +1,6 @@
 """src/csr_lab/ingestion/loader.py
 
-Load input documents (.txt, .pdf, .json) into ``InputDocument`` records.
+Load input documents (.txt, .pdf, .json, Word .docx, Excel .xlsx/.xlsm) into ``InputDocument`` records.
 
 The document header (identifier, title, revision, effective date) is read with a
 few regular expressions. For PDFs, the running header/footer lines that
@@ -73,7 +73,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -87,7 +87,7 @@ from csr_lab.schemas import InputDocument, PageSpan
 if TYPE_CHECKING:
     from csr_lab.ingestion.transcription import PageTranscriber
 
-SUPPORTED_SUFFIXES = {".txt", ".pdf", ".json", ".docx"}
+SUPPORTED_SUFFIXES = {".txt", ".pdf", ".json", ".docx", ".xlsx", ".xlsm"}
 _HEADER_SCAN_LINES = 25
 
 _DOC_ID_RE = re.compile(
@@ -120,6 +120,9 @@ class RegistryEntry(BaseModel):
     follows_structure_of: str | None = Field(default=None, description="identifier of the document whose chapter numbering this one follows")
     takes_precedence_over: list[str] = Field(default_factory=list, description="identifiers this document takes precedence over")
     issuer: str | None = Field(default=None, description="who issued the document (wins over issuer classification)")
+    sheet_layout: dict[str, Literal["table", "text", "form"]] = Field(
+        default_factory=dict, description="Excel: layout per sheet name ('*': every sheet) when the guess is wrong (ingestion/xlsx.py)"
+    )
 
     @model_validator(mode="after")
     def _identified(self) -> RegistryEntry:
@@ -240,7 +243,8 @@ def parse_header(text: str) -> tuple[str | None, str | None, str | None]:
 
 # 'CVS10_2024-08.pdf' -> CVS10, revision 2024-08; 'XYZ-100_rev-C.pdf' -> XYZ-100, revision C
 _FILENAME_REV_RE = re.compile(
-    r"^(?P<id>.+?)[_ ]+(?:(?P<date>\d{4}-\d{2}(?:-\d{2})?)|rev(?:ision)?[-_ ]?(?P<rev>[A-Za-z0-9]{1,4}))$",
+    # 'rev' then a separator or a digit, so '... order review.pdf' is no revision 'IEW'
+    r"^(?P<id>.+?)[_ ]+(?:(?P<date>\d{4}-\d{2}(?:-\d{2})?)|rev(?:ision)?(?:[-_ .]+|(?=\d))(?P<rev>[A-Za-z0-9]{1,4}))$",
     re.IGNORECASE,
 )
 
@@ -596,6 +600,58 @@ def load_docx_file(path: Path, registry_entry: RegistryEntry | None = None, imag
     return doc.model_copy(update={"images": figures, "file_path": str(path.resolve())})
 
 
+def load_xlsx_file(path: Path, registry_entry: RegistryEntry | None = None, images: ImageSettings | None = None) -> InputDocument:
+    """An Excel workbook, rendered as text by ``ingestion/xlsx.py`` (one line per row, table rows with
+    their column names). The document header ('Document No.: QF-12') is read from the top rows of
+    the first sheet and from the page header/footer."""
+    from csr_lab.ingestion.xlsx import read_xlsx
+
+    raw = path.read_bytes()
+    try:
+        content = read_xlsx(path, registry_entry.sheet_layout if registry_entry else None)
+    except Exception as exc:  # noqa: BLE001 - zip and XML errors of damaged or mislabelled files
+        return InputDocument(
+            document_id=document_node_id(_identifier_from_filename(path)),
+            canonical_identifier=_identifier_from_filename(path),
+            identifier_source="filename",
+            filename=path.name,
+            format="xlsx",
+            sha256=_sha256(raw),
+            char_count=0,
+            parse_status="failed",
+            warnings=[f"Excel workbook could not be read (only .xlsx/.xlsm are supported, not .xls or .xlsb): {str(exc)[:200]}"],
+            text="",
+        )
+    text = content.text
+    warnings = [*content.warnings, "requirement text is verbatim relative to the workbook's text as rendered by csr-lab "
+                "(one line per row, cells separated by ' | ', table values with their column names)"]
+    status = "ok" if text.strip() else "unsupported"
+    if status == "unsupported":
+        warnings.append("Excel workbook contains no text")
+    header_id, header_title, header_rev = parse_header(content.header_text)
+    figures = []
+    if images is not None and images.chapter_figures and content.figures:
+        from csr_lab.ingestion.images import ImageSupportError, list_docx_figures
+
+        try:
+            figures, notes = list_docx_figures(path, content.figures, images, groups=content.figure_sheets)
+            warnings += notes
+        except ImageSupportError as exc:
+            warnings.append(f"figures not listed: {exc}")
+    doc = _build_document(
+        path=path, text=text, raw=raw, fmt="xlsx", parse_status=status, warnings=warnings,
+        identifier=header_id, identifier_source="header" if header_id else None, revision=header_rev,
+        title=content.title or header_title, effective_date=parse_effective_date(content.header_text),
+        running_lines=content.running_lines, registry_entry=registry_entry,
+    )
+    update: dict = {"images": figures, "sheets": content.sheets, "file_path": str(path.resolve())}
+    if doc.title_source == "explicit" and not content.title:
+        update["title_source"] = "header"  # read from the top rows, not the workbook's title property
+    if doc.title and doc.title.startswith("Sheet: "):
+        update.update(title=None, title_source=None)  # the rendered sheet heading is not a title
+    return doc.model_copy(update=update)
+
+
 def load_json_file(path: Path, registry_entry: RegistryEntry | None = None) -> InputDocument:
     """JSON input: {"identifier": ..., "title": ..., "revision": ..., "effective_date": ..., "text": ...}."""
     raw = path.read_bytes()
@@ -651,6 +707,8 @@ def load_document(
         )
     if suffix == ".docx":
         return load_docx_file(path, entry, images)
+    if suffix in (".xlsx", ".xlsm"):
+        return load_xlsx_file(path, entry, images)
     if suffix == ".json":
         return load_json_file(path, entry)
     raise UnsupportedInputError(f"unsupported input type: {path.name} (supported: {sorted(SUPPORTED_SUFFIXES)})")

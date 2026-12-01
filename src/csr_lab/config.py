@@ -181,6 +181,19 @@ class ImageSettings(_Settings):
     transcription_cache: str = "outputs/cache/transcriptions"
 
 
+class SpreadsheetSettings(_Settings):
+    """Excel workbooks (``ingestion/xlsx.py``, ``ingestion/forms.py``).
+
+    * ``form_purpose``: a workbook of blank forms only is sent to the model once, when it is
+      loaded, to say what the form is for (``InputDocument.form_purpose``, shown on its graph
+      node). Cached by file content, model and prompt (``purpose_cache``).
+    """
+
+    form_purpose: bool = True
+    form_max_chars: int = Field(default=40_000, ge=1000, description="most characters of a form sent to the model")
+    purpose_cache: str = "outputs/cache/form_purposes"
+
+
 class ProcessingSettings(_Settings):
     """Input preparation. Shared by every strategy in an experiment."""
 
@@ -197,6 +210,7 @@ class ProcessingSettings(_Settings):
     )
     pdf_repeated_line_min_share: float = Field(default=0.5, gt=0, le=1, description="Share of pages a line must appear on to count as a header/footer.")
     images: ImageSettings = Field(default_factory=ImageSettings)
+    spreadsheets: SpreadsheetSettings = Field(default_factory=SpreadsheetSettings)
     document_registry: bool = Field(
         default=True,
         description="read documents.yaml next to the input files (identifiers, titles, aliases; ingestion/loader.py)",
@@ -298,6 +312,9 @@ class ChunkingSettings(_Settings):
         default=2, ge=1, description="fewer chapters than this: the document has no chapters and is cut into passages (no requirements)"
     )
     passage_words: int = Field(default=300, ge=50, description="documents without chapters: words per passage")
+    sheet_max_chars: int = Field(
+        default=20_000, ge=500, description="Excel workbooks with several sheets: one unit per sheet; a longer sheet is cut into runs of whole rows"
+    )
     repair: Literal["none", "source_slice"] = "none"
     batch_words: int = Field(default=2500, ge=50, description="llm: words per chunking request")
     target_chunk_words: int = Field(default=500, ge=20, description="llm: requested chunk size")
@@ -573,7 +590,7 @@ class AppConfig(_Settings):
         "Empty: the synthetic demo documents (DEMO_DOCUMENTS), into their own graph (DEMO_GRAPH).",
     )
     input_formats: list[str] = Field(
-        default_factory=lambda: [".pdf", ".docx"],
+        default_factory=lambda: [".pdf", ".docx", ".xlsx", ".xlsm"],
         description="File types `build-graph` analyses (the data pool). Other files are skipped; they still "
         "become document nodes when an analysed document references them.",
     )

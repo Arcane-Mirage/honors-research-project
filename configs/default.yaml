@@ -182,6 +182,10 @@ processing:
     repeated_min_share: 0.5          # a figure on this share of pages is page furniture (logos)
     max_per_call: 4                  # most figures sent with one model call
     transcription_cache: outputs/cache/transcriptions   # delete to transcribe again
+  spreadsheets:                      # Excel workbooks (ingestion/xlsx.py); units: chunking.sheet_max_chars
+    form_purpose: true               # a workbook of blank forms only: ask the model once what the form is for
+    form_max_chars: 40000            # most characters of a form sent with that question
+    purpose_cache: outputs/cache/form_purposes          # delete to ask again
   document_registry: true           # read documents.yaml next to the files (identifiers, titles, aliases)
   grounding_artifact_match: true     # quotes differing only by spaces/dashes ('s upplier') still count as found
 
@@ -209,7 +213,7 @@ graph_store:
     folders: []                      # or its folder, e.g. [Legislation, '*/Laws']
 
 input: null          # folder `csr-lab build-graph` reads when none is given; null: the synthetic demo PDFs
-input_formats: [.pdf, .docx]  # the data pool: other files are skipped (they still become nodes when referenced)
+input_formats: [.pdf, .docx, .xlsx, .xlsm]  # the data pool: other files are skipped (they still become nodes when referenced)
 
 output_dir: outputs
 database_path: outputs/experiments.sqlite

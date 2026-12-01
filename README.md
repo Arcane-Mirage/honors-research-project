@@ -346,7 +346,7 @@ evaluator need no changes because every strategy returns an `AnalysisResult`.
 
 ## Output
 
-Each analysis produces one JSON document (schema version `0.6.0`), validated by Pydantic:
+Each analysis produces one JSON document (schema version `0.7.0`), validated by Pydantic:
 
 - `document_passages`: passages of documents without chapters, with their references (not requirements);
 - `requirements`: one per chapter: chapter, verbatim text, source offsets and pages, `referenced_document_ids`, per-mention
@@ -425,10 +425,16 @@ the new ones (`--force` redoes them). The graph is saved after each bundle. Each
 `outputs/graph_builds/<time>-<graph>/build_report.md` (graph size before/after, and per bundle:
 requirements, references, conflicts, nodes/edges added, model calls, tokens, seconds).
 
-**What goes in.** PDFs and Word documents form the data pool (`input_formats: [.pdf, .docx]`;
-old binary `.doc` files are not read: save them as `.docx`); other files are listed as skipped
-in the build report. Word text is rendered with its automatic heading numbers written out, so
-chapters are found as in a PDF (`ingestion/docx.py`). Any document an analysed document
+**What goes in.** PDFs, Word documents and Excel workbooks form the data pool
+(`input_formats: [.pdf, .docx, .xlsx, .xlsm]`; old binary `.doc`/`.xls` files are not read: save
+them as `.docx`/`.xlsx`); other files are listed as skipped in the build report. Word text is
+rendered with its automatic heading numbers written out, so chapters are found as in a PDF
+(`ingestion/docx.py`). An Excel workbook (`ingestion/xlsx.py`) with several sheets is analysed one
+sheet per unit (a long sheet in runs of whole rows, `chunking.sheet_max_chars`); a single table
+sheet one row per unit, each value written with its column name ('Requirement: The supplier
+shall ...'); a workbook of blank forms only as one passage, and the model is asked once what the
+form is for (`processing.spreadsheets.form_purpose`, shown on its graph node). `documents.yaml`
+can correct a sheet's guessed layout (`sheet_layout: {Matrix: table}`). Any document an analysed document
 references becomes a node, also when it is not in the pool or nobody has it ("referenced only,
 content not provided").
 

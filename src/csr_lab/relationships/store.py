@@ -723,7 +723,7 @@ def _merge_attributes(existing: dict[str, Any], new: dict[str, Any]) -> None:
             existing["names"] = list(dict.fromkeys([*existing.get("names", []), *(value or [])]))
         elif key in _OR_ATTRIBUTES:
             existing[key] = bool(existing.get(key)) or bool(value)
-        elif key in ("requirement_text", "start_offset", "page_start", "page_end", "chapter", "passages", "has_chapters", "category", "source_path", "sha256"):
+        elif key in ("requirement_text", "start_offset", "page_start", "page_end", "chapter", "passages", "has_chapters", "category", "source_path", "sha256", "form_purpose"):
             existing[key] = value  # a unit's own data: latest reading wins
         elif existing.get(key) in (None, "", "unknown", []):
             existing[key] = value

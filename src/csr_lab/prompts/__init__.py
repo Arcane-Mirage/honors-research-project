@@ -70,10 +70,11 @@ Definitions used in every task:
 
 
 def prompt_versions() -> dict[str, str]:
-    from csr_lab.prompts import baseline, chunking, conflicts, issuers, merging, references, review, transcription, verification
+    from csr_lab.prompts import baseline, chunking, conflicts, forms, issuers, merging, references, review, transcription, verification
 
     specs = [
         transcription.SPEC,
+        forms.SPEC,
         baseline.SPEC,
         references.SPEC,
         verification.SPEC,

@@ -203,7 +203,13 @@ def _starts_from_labels(doc: InputDocument) -> list[_Start]:
 
 
 def split_chapters(doc: InputDocument, settings: ChunkingSettings) -> tuple[list[Segment], list[str]]:
-    """Segments for ``doc``, one per chapter, and notes on how the chapters were found."""
+    """Segments for ``doc``, one per chapter, and notes on how the chapters were found.
+    Excel workbooks are cut by sheet and row (``xlsx.split_sheets``)."""
+    if doc.sheets:
+        from csr_lab.ingestion.xlsx import split_sheets
+
+        if (by_sheet := split_sheets(doc, settings)) is not None:
+            return by_sheet
     text = doc.text or ""
     lines = line_spans(text)
     notes: list[str] = []

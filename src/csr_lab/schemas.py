@@ -33,7 +33,9 @@ from csr_lab.ids import document_family_id
 #        customer scope, chapter alignment edges, conflict precedence status
 # 0.6.0: issuer groups (additive): issuer / issuer_source on input and referenced documents,
 #        top-level `issuers` (groups, references between groups, how each document was classified)
-SCHEMA_VERSION = "0.6.0"
+# 0.7.0: Word and Excel input (additive): input format docx/xlsx, transcribed_pages, images, sheets,
+#        form_purpose; title_source 'form'
+SCHEMA_VERSION = "0.7.0"
 # Gold 0.2.0 plus optional fields, written only when a case uses them (so older gold files are
 # unchanged): GoldReference.applies_to / location, GoldConflict.precedence / prevailing_document_id,
 # CaseGold.chapter_links.
@@ -162,6 +164,29 @@ class DocumentImage(_Model):
     mime: str
 
 
+class SheetRow(_Model):
+    """Where one spreadsheet row is in the rendered text (``ingestion/xlsx.py``)."""
+
+    row: int = Field(ge=1)
+    start_offset: int = Field(ge=0)
+    end_offset: int = Field(ge=0)
+    continues: bool = Field(default=False, description="an image-only row, or a table row without its key column: part of the row above")
+
+
+class SheetSpan(_Model):
+    """One worksheet of an Excel workbook, as rendered into ``InputDocument.text`` (``ingestion/xlsx.py``).
+
+    ``layout``: ``table`` (a header row and records below it), ``text`` (prose, e.g. a handbook
+    chapter) or ``form`` (labels and empty fields)."""
+
+    name: str
+    layout: Literal["table", "text", "form"]
+    header_row: int | None = Field(default=None, description="table: the worksheet row holding the column names")
+    start_offset: int = Field(ge=0)
+    end_offset: int = Field(ge=0)
+    rows: list[SheetRow] = Field(default_factory=list, exclude=True, description="row positions, for cutting units; not stored")
+
+
 class SourceLocation(_Model):
     """Where something sits in the *extracted* text of an input document.
 
@@ -227,8 +252,9 @@ class InputDocument(_Model):
     identifier_source: Literal["header", "filename", "manifest", "registry"]
     filename: str
     title: str | None = None
-    title_source: Literal["explicit", "header", "registry", "running_line"] | None = Field(
-        default=None, description="Where the title came from; running_line: a repeated page header/footer."
+    title_source: Literal["explicit", "header", "registry", "running_line", "form"] | None = Field(
+        default=None,
+        description="Where the title came from; running_line: a repeated page header/footer; form: the name printed on a blank form, as the model read it.",
     )
     aliases: list[str] = Field(default_factory=list, description="Other names of the document (from documents.yaml).")
     running_lines: list[str] = Field(
@@ -248,7 +274,7 @@ class InputDocument(_Model):
     source_path: str | None = Field(default=None, description="Path of the file relative to the library.")
     revision: str | None = None
     effective_date: str | None = Field(default=None, description="As stated in the header; ISO dates are used to order revisions.")
-    format: Literal["txt", "pdf", "json", "docx"]
+    format: Literal["txt", "pdf", "json", "docx", "xlsx"]
     sha256: str
     char_count: int
     pages: list[PageSpan] = Field(default_factory=list)
@@ -258,6 +284,10 @@ class InputDocument(_Model):
         "their text is verbatim relative to that transcription, not to the PDF.",
     )
     images: list[DocumentImage] = Field(default_factory=list, description="Figures shown to the model with the chapters on their page.")
+    sheets: list[SheetSpan] = Field(default_factory=list, description="Excel: the worksheets, in workbook order, and their layout.")
+    form_purpose: str | None = Field(
+        default=None, description="Excel workbook of blank forms only: what the form is for, as the model read it (ingestion/forms.py)."
+    )
     file_path: str | None = Field(default=None, exclude=True, description="Absolute path of the loaded file, for reading images; not stored.")
     parse_status: Literal["ok", "partial", "unsupported", "failed"]
     warnings: list[str] = Field(default_factory=list)

@@ -72,6 +72,7 @@ class MockProvider(LLMProvider):
             "requirement_summary": self._summaries,
             "conflict_confirmation": self._confirm,
             "page_transcription": lambda _payload: {"text": ""},  # the mock cannot read images
+            "form_purpose": lambda payload: {"purpose": f"Blank form ({len(payload['sheets'])} sheets; mock reading).", "form_name": None},
         }.get(request.task)
         if handler is None:
             raise ValueError(f"mock provider has no behaviour for task {request.task!r}")

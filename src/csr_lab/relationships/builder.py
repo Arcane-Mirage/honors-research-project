@@ -320,6 +320,7 @@ def build_graph(
                 **({"issuer": doc.issuer, "issuer_source": doc.issuer_source} if doc.issuer else {}),
                 **({"category": doc.category} if doc.category else {}),
                 **({"source_path": doc.source_path, "sha256": doc.sha256} if doc.source_path else {}),
+                **({"form_purpose": doc.form_purpose} if doc.form_purpose else {}),
             },
         )
         if is_revision and family:
