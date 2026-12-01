@@ -101,20 +101,23 @@ direct supplier to every customer listed**, all customers are treated alike, onl
 obligations count, and "International" means Navistar only when it names the company.
 
 **Customers are issuers.** The customers are listed under their issuer in `issuers.known`
-(below): Navistar under International Motors, VWTB under TRATON, MAN and Scania under their own
-issuers, and Volkswagen, Audi, Porsche, ŠKODA AUTO, Bentley and SEAT under Volkswagen Group. So
-every customer is an issuer, while an issuer need not be a customer (TRATON, VDA, ISO/IEC, the EU).
+(below): Navistar under International Motors, VWTB under TRATON, and Volkswagen, Audi, Porsche,
+ŠKODA AUTO, Bentley and SEAT under Volkswagen Group. So every customer is an issuer, while an issuer
+need not be a customer (TRATON, MAN, Scania, VDA, ISO/IEC, the EU).
 A customer's names also mean its issuer when documents are classified ("Audi" -> Volkswagen Group).
 
 The customer list is not complete (documents for further customers can be added later), so a
 company that is not listed is never treated as a non-customer, and the prompt says so. Text
-labelled for any customer ("MAN: ...", "Scania/Navistar: ...") is analysed and tagged with the
+labelled for any customer ("Navistar: ...", "VW T&B: ...") is analysed and tagged with the
 customers it applies to (`customer_scoping: tag`); a label naming an unlisted company is read as
 text for everyone. Only text labelled solely for companies you list in `non_customer_names` is
 skipped (`non_customers: skip|keep`) or, with `customer_scoping: filter`, hidden from the model.
-None are listed for Bendix. The wording lives in
+For Bendix, **MAN and Scania are listed as non-customers**: text labelled only for them ("MAN: ...",
+"MAN/Scania: ...") is skipped, while a label that also names a customer ("Scania/Navistar: ...",
+"MAN Truck & BUS / Scania / VW T&B: ...") applies, and the prompt says so. MAN and Scania stay in
+`issuers.known` as issuers of their own standards. The wording lives in
 [prompts/system_prompt.py](src/csr_lab/prompts/system_prompt.py) as named variables with
-`{supplier}`, `{customers}`, `{customer}`, `{aliases}` and `{ambiguous}` placeholders. The text's
+`{supplier}`, `{customers}`, `{non_customers}`, `{example}`, `{customer}`, `{aliases}` and `{ambiguous}` placeholders. The text's
 fingerprint is stored in `metadata.prompt_versions.system_prompt`. `analyze` and `build-graph`
 use it (`--no-system-prompt` to compare without); experiments use the reader their dataset names
 in its `manifest.json` instead (the synthetic datasets: one customer, Global Motors, with Brennic
@@ -160,8 +163,9 @@ one issuer to a document of another are the **cross-group references**.
 
 - **Possible missed customer labels** (`coverage.references.customer_specific_unlabelled`, with each
   case in `customer_specific_mentions`; needs `customer_scoping` tag/filter): a reference in
-  unlabelled text of a document that uses customer labels, to a document of a customer's issuer
-  other than the citing document's issuer ("Standard MAN 239" in a paragraph without "MAN:"). A
+  unlabelled text of a document that uses customer labels, to a document of a customer's (or a listed
+  non-customer's) issuer other than the citing document's issuer ("Standard MAN 239" in a paragraph
+  without "MAN:", which may be MAN-only text that would otherwise wrongly apply). A
   hint for review; also in `build_report.md` and the experiment metric `ops.possible_missed_labels`.
 - **Saved-graph check by issuer** (`graph.saved_same_issuer`, off by default): new units are also
   paired with stored units of documents from the same issuer (a new CVS revision against every

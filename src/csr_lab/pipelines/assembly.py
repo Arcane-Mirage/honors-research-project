@@ -364,8 +364,9 @@ def with_customer_specific(
     *,
     enabled: bool,
 ) -> ReferenceCoverage:
-    """Flag references in unlabelled text to a document of a customer's issuer other than the citing
-    document's issuer (``ReferenceCoverage.customer_specific_unlabelled``): a possible missed label.
+    """Flag references in unlabelled text to a document of a customer's (or a listed non-customer's)
+    issuer other than the citing document's issuer (``ReferenceCoverage.customer_specific_unlabelled``):
+    a possible missed label.
 
     Only documents that use customer labels somewhere are checked (others have nothing to miss)."""
     if not enabled:
@@ -374,6 +375,13 @@ def with_customer_specific(
     for c in ctx.config.system_prompt.customers:
         if c.issuer:
             customers_of.setdefault(c.issuer, []).append(c.name)
+    # Non-customers too ('Standard MAN 239' in unlabelled text may be MAN-only text missing its label,
+    # which would then wrongly apply): an issuer whose name or alias is one of the non-customer's names.
+    for company, aliases in ctx.config.system_prompt.non_customer_names.items():
+        names = {n.casefold() for n in [company, *(aliases or [])]}
+        for issuer in ctx.config.issuers.known:
+            if names & {n.casefold() for n in [issuer.name, *issuer.aliases]}:
+                customers_of.setdefault(issuer.name, []).append(company)
     issuer_of = {d.document_id: d.issuer for d in documents if d.issuer}
     issuer_of |= {r.document_id: r.issuer for r in referenced if r.issuer}
     by_unit = {u.requirement_id: u for u in units}

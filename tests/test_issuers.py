@@ -115,7 +115,7 @@ def test_every_customer_belongs_to_an_issuer():
     cfg = load_config()
     issuers = {i.name for i in cfg.issuers.known}
     assert {c.name: c.issuer for c in cfg.system_prompt.customers} == {
-        "VWTB": "TRATON", "Navistar": "International Motors", "MAN": "MAN", "Scania": "Scania",
+        "VWTB": "TRATON", "Navistar": "International Motors",  # MAN and Scania: issuers only, not customers
         **dict.fromkeys(["Volkswagen", "Audi", "Porsche", "ŠKODA AUTO", "Bentley", "SEAT"], "Volkswagen Group"),
     }
     assert all(c.issuer in issuers for c in cfg.system_prompt.customers)

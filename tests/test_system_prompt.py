@@ -43,12 +43,33 @@ def test_placeholders_and_options():
 def test_every_customer_is_named_and_treated_alike():
     text = system_prompt.render(load_config().system_prompt)
     first = text.splitlines()[0]
-    for name in ("Navistar", "MAN", "Scania", "VWTB", "Volkswagen", "Audi", "Porsche", "ŠKODA AUTO", "Bentley", "SEAT"):
+    for name in ("Navistar", "VWTB", "Volkswagen", "Audi", "Porsche", "ŠKODA AUTO", "Bentley", "SEAT"):
         assert name in first
     assert "TRATON" not in first  # an issuer, not a customer
+    assert "MAN" not in first and "Scania" not in first  # listed as non-customers
     assert "Treat every one of these customers alike" in text
     assert '"International" means Navistar only when it names the company' in text
-    assert "other customers" not in text and "Ignore text" not in text  # no company is assumed not to be a customer
+    assert "Ignore text that applies only to MAN or Scania; they are not customers of Bendix." in text
+    assert 'Text labelled for MAN or Scania together with a customer (for example "Scania/Navistar: ...")' in text
+
+
+def test_shared_labels_with_a_customer_apply():
+    """MAN and Scania are not customers, but a label that also names a customer applies (CVS10 labels)."""
+    from csr_lab.ingestion.segmentation import CustomerMatcher
+
+    matcher = CustomerMatcher.from_settings(load_config().system_prompt)
+    expected = {
+        "MAN": False,
+        "Scania": False,
+        "MAN/Scania": False,
+        "Scania/Navistar": True,
+        "MAN Truck & BUS / Scania / VW T&B": True,
+        "MAN Truck & BUS / Scania / VW T&B / International Motors LLC.": True,
+        "Navistar": True,
+    }
+    assert {label: matcher.applies(matcher.label_customers(label)) for label in expected} == expected
+    keep = system_prompt.render(load_config().system_prompt.model_copy(update={"non_customers": "keep"}))
+    assert "Analyse text for MAN or Scania too" in keep and "together with a customer" not in keep
 
 
 def test_text_goes_only_to_the_listed_tasks(config):
