@@ -120,7 +120,7 @@ def test_a_table_sheet_is_cut_into_rows_that_keep_their_column_names(tmp_path):
     assert [s.chapter for s in units] == ["Matrix row 5", "Matrix row 6", "Matrix row 7"]
     assert all(s.text == doc.text[s.start_offset : s.end_offset] for s in segments)
     assert segments[0].kind == "front_matter" and "No. | Requirement" in segments[0].text
-    assert notes == ["table sheet 'Matrix': 3 rows, one unit each (header row 4)"]
+    assert notes[-1] == "table sheet 'Matrix': 3 rows, one unit each (header row 4)"
 
 
 def test_rows_are_analysed_as_requirements(tmp_path, config):
@@ -135,7 +135,7 @@ def test_rows_are_analysed_as_requirements(tmp_path, config):
 HANDBOOK = "The supplier shall maintain a documented quality management system according to IATF 16949 at every site."
 
 
-def test_several_sheets_are_one_unit_each_and_a_long_sheet_is_cut_at_rows(tmp_path):
+def test_several_sheets_table_rows_and_text_pieces_are_units(tmp_path):
     path = tmp_path / "handbook.xlsx"
     long_rows = {r: [f"{r}. {HANDBOOK}"] for r in range(1, 41)}
     make_xlsx(path, {
@@ -150,18 +150,86 @@ def test_several_sheets_are_one_unit_each_and_a_long_sheet_is_cut_at_rows(tmp_pa
     assert [(s.name, s.layout) for s in doc.sheets] == [("Cover", "form"), ("Quality", "text"), ("Matrix", "table"), ("Logistics", "text")]
     assert "1 hidden sheets were left out" in doc.warnings
     segments, notes = split_chapters(doc, ChunkingSettings(sheet_max_chars=2000))
-    assert [(s.kind, s.chapter) for s in segments[:3]] == [
+    assert [(s.kind, s.chapter) for s in segments[:6]] == [
         ("passage", None),  # the cover is a form sheet
-        ("numbered_paragraph", "Quality"),
-        ("numbered_paragraph", "Matrix"),
+        ("numbered_paragraph", "Quality"),  # a text sheet without clause headings, short enough
+        ("front_matter", None),  # the matrix's title and header rows
+        ("numbered_paragraph", "Matrix row 5"),  # table sheets are cut into rows in every workbook
+        ("numbered_paragraph", "Matrix row 6"),
+        ("numbered_paragraph", "Matrix row 7"),
     ]
-    parts = segments[3:]
-    assert [s.chapter for s in parts] == ["Logistics rows 1-18", "Logistics rows 19-36", "Logistics rows 37-40"]
+    parts = segments[6:]
+    assert [s.chapter for s in parts] == ["Logistics part 1", "Logistics part 2", "Logistics part 3"]  # no headings: by size
     assert all(len(s.text) <= 2000 for s in parts) and parts[0].text.startswith("Sheet: Logistics\n1. The supplier")
     assert segments[1].text.startswith("Sheet: Quality\nQuality\nThe supplier shall")
-    assert segments[2].text.startswith("Sheet: Matrix") and "No.: 4.2 | Requirement: Parts shall" in segments[2].text
+    assert segments[5].text.startswith("No.: 4.2 | Requirement: Parts shall")
     assert all(s.text == doc.text[s.start_offset : s.end_offset] for s in segments)
-    assert "sheet 'Logistics' cut into 3 runs of rows (sheet_max_chars=2000)" in notes
+    assert "text sheet 'Logistics': no clause headings in its cells; cut by size (sheet_max_chars=2000)" in notes
+
+
+def test_clause_numbers_in_cells_start_units(tmp_path):
+    """AM General style: '#', section column, requirement column. A row without '#' that brings a
+    new clause is a requirement of its own; a clause heading inside a cell starts another; a heading
+    row goes with the row after it; units are named after their clause numbers."""
+    path = tmp_path / "amg.xlsx"
+    section4 = "SECTION 4.0 Supplier Site Assessment and Audit:"
+    rows = {
+        1: ["#", "SPQAM §", "CSR", "Remarks"],
+        2: [5, f"{section4}\n4.3 Software Development and Quality Assurance Audits: pg 04",
+            "AMG requires suppliers who provide products with embedded software to conduct audits per ISO/IEC 33001.", "No issues here."],
+        3: ["", f"{section4}\n4.4 Source Inspection and Surveillance:: pg 04",
+            "AMG and/or the Government may also send a representative to the supplier's facilities to inspect parts.", "Informative."],
+        4: [6, "SECTION 5.0 Records", "", ""],
+        5: [7, "5.1 Quality Records", "Records shall be kept for ten years after the end of production of the part.", "No issues here."],
+        6: [8, "SUPPLEMENT 1 PPAP",
+            "3.2. PPAP submission content shall be provided using the AMG PPAP workbook as described below.\n"
+            "3.3.1. Design Record, Print, Specification\nThe design record shall be submitted with each PPAP to AMG.", "Y"],
+        7: [9, "10.1 Consequences of a Below Satisfactory Classification\n10.2 Consequences of Poor Classification",
+            "Suppliers with a poor classification shall submit a corrective action plan within thirty days.", "Y"],
+    }
+    make_xlsx(path, {"AMG": {"rows": rows}})
+    doc = load_document(path)
+    segments, notes = split_chapters(doc, ChunkingSettings())
+    units = [s for s in segments if s.is_candidate]
+    assert [(s.chapter, s.title) for s in units] == [
+        ("4.3", "Software Development and Quality Assurance Audits"),
+        ("4.4", "Source Inspection and Surveillance"),  # no '#', but a new clause
+        ("5.1", "Quality Records"),  # the 'SECTION 5.0 Records' row heads it
+        ("3.2", None),
+        ("3.3.1", "Design Record, Print, Specification"),  # a heading inside the CSR cell
+        ("10.1", "Consequences of a Below Satisfactory Classification"),  # headings listed together: one unit
+    ]
+    assert units[2].text.startswith("#: 6 | SPQAM §: SECTION 5.0 Records\n#: 7")
+    assert units[3].text.endswith("as described below.") and units[4].text.startswith("3.3.1. Design Record")
+    assert units[4].text.endswith("Remarks: Y") or units[4].text.endswith("| Remarks: Y")
+    assert all(s.text == doc.text[s.start_offset : s.end_offset] for s in segments)
+    assert "1 rows without a key value start a new clause" in notes[-1] and "1 heading rows go with the row after them" in notes[-1]
+
+
+def test_a_data_table_is_cut_into_runs_of_rows(tmp_path):
+    path = tmp_path / "codes.xlsx"
+    rows = {1: ["Code", "Product group", "Plant"], **{r: [100000 + r, f"Group {r % 7}", "Avon"] for r in range(2, 302)}}
+    make_xlsx(path, {"Codes": {"rows": rows}, "Matrix": MATRIX})
+    doc = load_document(path)
+    segments, notes = split_chapters(doc, ChunkingSettings(sheet_max_chars=4000))
+    codes = [s for s in segments if s.is_candidate and s.chapter.startswith("Codes")]
+    assert 2 <= len(codes) <= 5 and codes[0].chapter.startswith("Codes rows 2-")
+    assert any("a data table" in n for n in notes)
+    assert [s.chapter for s in segments if s.is_candidate and s.chapter.startswith("Matrix")] == ["Matrix row 5", "Matrix row 6", "Matrix row 7"]
+
+
+def test_a_text_sheet_among_others_is_cut_at_clause_headings_in_its_cells(tmp_path):
+    path = tmp_path / "manual.xlsx"
+    make_xlsx(path, {
+        "Cover": {"rows": {1: ["Supplier Manual"], 2: ["Document ID: SM-9"]}},
+        "Manual": {"rows": {1: [f"1 Scope\n{HANDBOOK}\n{HANDBOOK}"], 2: [HANDBOOK], 3: [f"2 Quality Planning\n{HANDBOOK}"], 4: [HANDBOOK]}},
+    })
+    doc = load_document(path)
+    assert [s.layout for s in doc.sheets] == ["form", "text"]
+    segments, _ = split_chapters(doc, ChunkingSettings())
+    units = [s for s in segments if s.is_candidate and s.kind != "passage"]
+    assert [(s.chapter, s.title) for s in units] == [("1", "Scope"), ("2", "Quality Planning")]
+    assert units[0].text.startswith("1 Scope\n") and units[1].text.endswith(HANDBOOK)
 
 
 def test_a_single_text_sheet_is_cut_into_chapters(tmp_path):
@@ -276,7 +344,7 @@ def test_rows_without_the_key_column_continue_the_record_above(tmp_path):
     units = [s for s in segments if s.is_candidate]
     assert [s.chapter for s in units] == ["Handbook row 4", "Handbook row 7"]  # numbered empty rows are no units
     assert "ii. records of every calibration" in units[0].text
-    assert "rows continue the row above" in notes[0]
+    assert "rows continue the row above" in notes[-1]
 
 
 def test_hidden_rows_and_bad_files(tmp_path):

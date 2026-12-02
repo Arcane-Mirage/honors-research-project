@@ -33,15 +33,22 @@ row (``images.py``). An image repeated on many sheets (a logo) is left out. Char
 * a workbook of **blank forms only** is one unit, analysed for references and conflicts (a
   passage, not a requirement: forms rarely state requirements); ``ingestion/forms.py`` asks the
   model once what the form is for (``InputDocument.form_purpose``);
-* a workbook with **several sheets**: one unit per sheet, named after the sheet. A sheet longer
-  than ``chunking.sheet_max_chars`` is cut into runs of whole rows ('Matrix rows 2-80'). Form
-  sheets among them are passages;
-* **one table sheet**: one unit per record row ('Matrix row 12'); the rows above the records
-  (title, header row) are front matter. A row holding only an image, or without a value in the
-  table's key column (the leftmost column filled in nearly every record, such as '#': a bullet
-  list kept one item per row), or with one short value (the number of an empty template row)
-  goes with the row above it;
-* **one text sheet**: cut into chapters like any other text (``chapters.py``).
+* **table sheets** (in any workbook): one unit per record row; the rows above the records (title,
+  header row) are front matter. A row holding only an image, or without a value in the table's
+  key column (the leftmost column filled in nearly every record, such as '#': a bullet list kept
+  one item per row), or with one short value (the number of an empty template row) goes with the
+  row above it, unless a cell of it brings a new clause number of two levels or more ('4.4 Source
+  Inspection', '1.5.9. ELECTRICAL ...'). A clause heading further inside a cell ('3.3.1 Design
+  Record ...' after the text of clause 3.2) starts a unit of its own. A heading row ('Section: 1.4
+  Special Processes', 'Nr.: P5: Supplier Management') goes with the row after it. A unit is named
+  after its clause number when that number is unique in the workbook ('4.3'; else 'Sheet 4.3',
+  else 'Matrix row 12'). A **data table** (fewer than 30% of its rows hold a value of eight words
+  or more: code lists, auditor lists) is cut into runs of whole rows up to
+  ``chunking.sheet_max_chars`` instead ('Codes rows 2-180');
+* **text sheets** in a workbook of several sheets: cut at the clause headings inside their cells
+  ('4.4 Source Inspection and Surveillance'), pieces longer than ``sheet_max_chars`` into runs of
+  lines; one text sheet alone is cut into chapters like any other text (``chapters.py``);
+* **form sheets** among other sheets are passages.
 
 Requirement text is verbatim relative to this rendering, not to the workbook's layout. Old binary
 .xls and .xlsb files are not read (save them as .xlsx).
@@ -54,6 +61,7 @@ import posixpath
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -437,6 +445,89 @@ def sheet_layout(sheet: _Sheet) -> tuple[str, int | None]:
     return "form", None
 
 
+# A clause number at the start of a line in a cell: '4.3 Software Development ...', 'SECTION 4.0 Supplier
+# ...', 'Sub Section 2.1 ...', '1.5.9. ELECTRICAL COMPONENTS ...'. What follows starts with a capital
+# ('10 years after' is not a clause), and must read as a heading or open a cell (``cell_chapters``).
+_CHAPTER_RE = re.compile(
+    r"^(?:(?:SECTION|Section|Sub[- ]?[Ss]ection|CHAPTER|Chapter|Clause|§)[ \t]*)?"
+    r"(?P<label>\d{1,3}(?:\.\d{1,3}){0,5})\.?[ \t]+(?P<rest>[A-Z(\"'“„][^\n]*)$"
+)
+_MODAL_RE = re.compile(r"\b(shall|must|is required to|are required to|is required|are required)\b", re.IGNORECASE)
+_SMALL_WORDS = {"and", "of", "for", "the", "to", "in", "on", "a", "an", "or", "with", "pg"}
+
+
+def chapter_depth(label: str) -> int:
+    """Levels of a clause number; a trailing '.0' adds none ('SECTION 4.0' is section 4)."""
+    return label.removesuffix(".0").count(".") + 1
+
+
+def is_parent(a: str, b: str) -> bool:
+    """Clause ``a`` contains clause ``b`` ('4.0' and '4' contain '4.3')."""
+    return b.startswith(a.removesuffix(".0") + ".")
+
+
+def _heading_like(rest: str) -> bool:
+    """A heading: up to twelve words (a final '.' only up to six), mostly capitalised, without 'shall'."""
+    words = rest.split()
+    if len(words) == 1:  # '3.10 Records', '6.3.2 Warranty'; not '1.5 h'
+        return words[0].isalpha() and len(words[0]) >= 4 and words[0][0].isupper()
+    if not 2 <= len(words) <= 12 or rest.rstrip().endswith((";", ",")) or _MODAL_RE.search(rest):
+        return False
+    if rest.rstrip().endswith(".") and len(words) > 6:
+        return False
+    caps = sum(1 for w in words if w[:1].isupper() or w[:1].isdigit() or w.lower() in _SMALL_WORDS)
+    return caps / len(words) >= 0.6
+
+
+def heading_title(rest: str) -> str:
+    """'Source Inspection and Surveillance:: pg 04' -> 'Source Inspection and Surveillance'."""
+    rest = re.sub(r"\s*\bpg\.?\s*\d[\d\s/-]*$", "", rest.strip(), flags=re.IGNORECASE)
+    return rest.rstrip(" :").strip()
+
+
+def cell_chapters(text: str, headings_only: bool = False) -> list[tuple[int, str, str | None]]:
+    """(position in ``text``, clause number, heading title or None) of each line of a cell that
+    starts with a clause number. A cell's first line counts whatever follows the number ('1.3. All
+    parts shall ...': a clause of a requirements table); a later line only when it reads as a
+    heading (a numbered list inside a requirement is not a chapter). ``headings_only``: every line
+    must read as a heading (prose)."""
+    out: list[tuple[int, str, str | None]] = []
+    pos = 0
+    for i, line in enumerate(text.split("\n")):
+        m = _CHAPTER_RE.match(line.strip())
+        if m:
+            heading = _heading_like(heading_title(m["rest"]))
+            if heading or (i == 0 and not headings_only and len(m["rest"].split()) >= 2):
+                out.append((pos + len(line) - len(line.lstrip()), m["label"], heading_title(m["rest"]) if heading else None))
+        pos += len(line) + 1
+    return out
+
+
+def row_clauses(
+    found: list[tuple[int, str, str | None]], text: str = "", base: int = 0
+) -> tuple[str | None, str | None, list[tuple[int, str, str | None]]]:
+    """The clause of a row and the clauses that start later in it, from the clause numbers in its
+    cells in reading order (positions are offsets of ``text``, which starts at ``base``). The row's
+    clause is the first one that is not the section of the next ('SECTION 4.0 ...' then '4.3
+    Software ...' -> 4.3). A later heading starts a clause of its own when it is not a section of
+    the clause before it and that clause has text of its own ('3.2. PPAP submission content shall
+    ...' then '3.3.1 Design Record ...'); headings listed together ('10.1 ...' then '10.2 ...' in
+    the section column, one requirement next to them) do not. Returns (clause, title, [(position,
+    clause, title) of the later clauses])."""
+    if not found:
+        return None, None, []
+    i = next((k for k in range(len(found) - 1) if not is_parent(found[k][1], found[k + 1][1])), len(found) - 1)
+    start, current, current_title = found[i]
+    later = []
+    for pos, label, title in found[i + 1 :]:
+        between = text[start - base : pos - base].split("\n")
+        has_body = current_title is None or any(line.strip() for line in between[1:])
+        if title is not None and label != current and not is_parent(label, current) and has_body:
+            later.append((pos, label, title))
+            start, current, current_title = pos, label, title
+    return found[i][1], found[i][2], later
+
+
 def _fill_merged_down(sheet: _Sheet, below: int) -> None:
     """Table records: a value merged down over several rows is repeated in each of them."""
     for r1, c1, r2, _c2 in sheet.merges:
@@ -532,13 +623,24 @@ def read_xlsx(path, layouts: dict[str, str] | None = None) -> XlsxContent:
             parts += [IMAGE_MARK] * len(sheet.images.get(r, []))
             line = " | ".join(parts)
             # A cell line that happens to start like a sheet heading must not read as one.
-            line = re.sub(r"(?m)^Sheet: ", " Sheet: ", line)
-            row_start, row_end = add(line)
+            escaped = re.sub(r"(?m)^Sheet: ", " Sheet: ", line)
+            row_start, row_end = add(escaped)
+            # Clause numbers in the cells, with their place in the text (each cell's text ends its part).
+            found: list[tuple[int, str, str | None]] = []
+            at = 0
+            for (_, c), part in zip(cells, parts, strict=False):
+                if not c.numeric and escaped == line:
+                    base = row_start + at + len(part) - len(c.text)
+                    found += [(base + p, label, title) for p, label, title in cell_chapters(c.text)]
+                at += len(part) + 3
+            chapter, chapter_title, later = row_clauses(found, escaped, row_start)
+            line = escaped
             # An image-only row, a table row without a value in the key column, or a row with one
             # short value (the number of an empty template row) continues the row above.
             stub = len(cells) == 1 and (cells[0][1].numeric or len(cells[0][1].text.split()) <= 2)
             continues = not cells or stub or (key is not None and header is not None and r > header and key not in sheet.cells.get(r, {}))
-            rows.append(SheetRow(row=r, start_offset=row_start, end_offset=row_end, continues=continues))
+            rows.append(SheetRow(row=r, start_offset=row_start, end_offset=row_end, continues=continues,
+                                 chapter=chapter, title=chapter_title, clauses=later))
             mark = row_end
             for member in reversed(sheet.images.get(r, [])):
                 mark = line.rfind(IMAGE_MARK, 0, mark - row_start) + row_start
@@ -619,47 +721,191 @@ def split_sheets(doc: InputDocument, settings: ChunkingSettings) -> tuple[list[S
     if len(sheets) == 1 and sheets[0].layout == "text":
         return None
 
-    if len(sheets) == 1 and sheets[0].layout == "table":
-        sheet = sheets[0]
-        records = [r for r in sheet.rows if r.row > (sheet.header_row or 0)]
-        first = records[0].start_offset if records else sheet.end_offset
-        add("front_matter", sheet.start_offset, first, None, None, "sheet name, title rows and header row")
-        units: list[list[SheetRow]] = []
-        for r in records:
-            if r.continues and units:
-                units[-1].append(r)  # a bullet list kept one item per row, or an image illustrating the row above
-            else:
-                units.append([r])
-        for unit in units:
-            note = "one table row; each value is written with its column name"
-            if len(unit) > 1:
-                note += f"; rows {unit[1].row}-{unit[-1].row} continue it"
-            add("numbered_paragraph", unit[0].start_offset, unit[-1].end_offset, f"{sheet.name} row {unit[0].row}", None, note)
-        joined = len(records) - len(units)
-        return segments, [f"table sheet '{sheet.name}': {len(units)} rows, one unit each (header row {sheet.header_row})"
-                          + (f"; {joined} rows continue the row above" if joined else "")]
+    limit = settings.sheet_max_chars
+    plans: list[_Plan] = []
+    notes: list[str] = []
 
-    notes = []
+    def runs(start: int, end: int) -> list[tuple[int, int]]:
+        """Whole lines, at most ``sheet_max_chars`` each (a longer line stays whole)."""
+        if end - start <= limit:
+            return [(start, end)]
+        out, s, pos = [], start, start
+        for line in text[start:end].split("\n"):
+            if pos + len(line) - s > limit and pos > s:
+                out.append((s, pos - 1))
+                s = pos
+            pos += len(line) + 1
+        out.append((s, end))
+        return out
+
     for sheet in sheets:
         if sheet.layout == "form":
-            add("passage", sheet.start_offset, sheet.end_offset, None, sheet.name, f"form sheet '{sheet.name}': a passage (references and conflicts only)")
+            plans.append(_Plan("passage", sheet.start_offset, sheet.end_offset, None, sheet.name, sheet.name, sheet.name,
+                               f"form sheet '{sheet.name}': a passage (references and conflicts only)"))
             continue
-        if sheet.end_offset - sheet.start_offset <= settings.sheet_max_chars:
-            add("numbered_paragraph", sheet.start_offset, sheet.end_offset, sheet.name, sheet.name, f"sheet '{sheet.name}' ({sheet.layout})")
+        if sheet.layout == "table":
+            records = [r for r in sheet.rows if r.row > (sheet.header_row or 0)]
+            first = records[0].start_offset if records else sheet.end_offset
+            plans.append(_Plan("front_matter", sheet.start_offset, first, None, None, None, sheet.name, "sheet name, title rows and header row"))
+            units: list[list[SheetRow]] = []
+            current: str | None = None  # the clause the unit being built ends in
+            by_clause = 0
+            for r in records:
+                # A row without its key value still starts a requirement of its own when a cell
+                # brings a new clause number ('4.4 Source Inspection ...', '1.5.9. ELECTRICAL ...').
+                new_clause = bool(r.chapter and chapter_depth(r.chapter) >= 2 and r.chapter != current)
+                if r.continues and units and not new_clause:
+                    units[-1].append(r)  # a bullet list kept one item per row, or an image illustrating the row above
+                else:
+                    by_clause += bool(r.continues and units)
+                    units.append([r])
+                    current = r.chapter
+                if r.clauses:
+                    current = r.clauses[-1][1]
+            # A heading row ('Section: 1.4 Special Processes', 'Nr.: P5: Supplier Management') goes
+            # with the row after it: it names that requirement and states none of its own.
+            headed: list[list[SheetRow]] = []
+            carry: list[SheetRow] = []
+            for unit in units:
+                unit = carry + unit
+                carry = unit if _heading_only(text, unit) else []
+                if not carry:
+                    headed.append(unit)
+            if carry:
+                headed.append(carry)
+            moved = len(units) - len(headed)
+            joined = len(records) - len(units)
+            units = headed
+            if units and _prose_share(text, units) < _PROSE_ROW_SHARE:
+                # A data table (codes, names, part numbers): runs of whole rows, as many as fit.
+                parts = runs(units[0][0].start_offset, units[-1][-1].end_offset)
+                for k, (s, e) in enumerate(parts):
+                    a = next(r.row for r in records if r.end_offset >= s)
+                    b = max(r.row for r in records if r.start_offset <= e)
+                    plans.append(_Plan("numbered_paragraph", s, e, None, f"{sheet.name} rows {a}-{b}", sheet.name, sheet.name,
+                                       f"data table '{sheet.name}': rows {a}-{b} (part {k + 1} of {len(parts)})"))
+                notes.append(f"table sheet '{sheet.name}': a data table (few rows hold sentences), cut into {len(parts)} runs of rows "
+                             f"(sheet_max_chars={limit})")
+                continue
+            inner = 0
+            for unit in units:
+                # A clause heading inside a cell ('3.3.1 Design Record ...' in the cell of clause 3.2)
+                # starts a unit of its own, up to the next one or the end of the row(s).
+                cuts = [c for r in unit for c in r.clauses]
+                inner += len(cuts)
+                bounds = [(unit[0].start_offset, *_unit_clause(unit)), *cuts]
+                for k, (start, label, title) in enumerate(bounds):
+                    end = bounds[k + 1][0] - 1 if k + 1 < len(bounds) else unit[-1].end_offset
+                    if k == 0:
+                        note = "one table row; each value is written with its column name"
+                        note += f"; clause {label} found in its cells" if label else ""
+                        note += f"; rows {unit[1].row}-{unit[-1].row} continue it" if len(unit) > 1 else ""
+                        note += f"; clause {bounds[1][1]} inside it is a unit of its own" if len(bounds) > 1 else ""
+                        fallback = f"{sheet.name} row {unit[0].row}"
+                    else:
+                        note = f"clause {label}, a heading inside a cell of {sheet.name} row {unit[0].row}"
+                        fallback = f"{sheet.name} row {unit[0].row} {label}"
+                    plans.append(_Plan("numbered_paragraph", start, end, label, fallback, title, sheet.name, note))
+            notes.append(f"table sheet '{sheet.name}': {len(units)} rows, one unit each (header row {sheet.header_row})"
+                         + (f"; {joined} rows continue the row above" if joined else "")
+                         + (f"; {by_clause} rows without a key value start a new clause" if by_clause else "")
+                         + (f"; {inner} clause headings inside cells start units of their own" if inner else "")
+                         + (f"; {moved} heading rows go with the row after them" if moved else ""))
             continue
-        part: list[SheetRow] = []
-        parts: list[list[SheetRow]] = []
-        for r in sheet.rows:
-            if part and r.end_offset - part[0].start_offset > settings.sheet_max_chars:
-                parts.append(part)
-                part = []
-            part.append(r)
-        if part:
-            parts.append(part)
-        for k, rows in enumerate(parts):
-            start = sheet.start_offset if k == 0 else rows[0].start_offset  # the first part keeps the 'Sheet:' line
-            add("numbered_paragraph", start, rows[-1].end_offset, f"{sheet.name} rows {rows[0].row}-{rows[-1].row}", sheet.name,
-                f"part {k + 1} of {len(parts)} of sheet '{sheet.name}' (longer than sheet_max_chars={settings.sheet_max_chars})")
-        notes.append(f"sheet '{sheet.name}' cut into {len(parts)} runs of rows (sheet_max_chars={settings.sheet_max_chars})")
+        # Prose: cut at the clause headings inside its cells ('4.4 Source Inspection and Surveillance').
+        starts: list[tuple[int, str, str | None]] = []
+        pos = sheet.start_offset
+        for line in text[sheet.start_offset : sheet.end_offset].split("\n"):
+            if pos > sheet.start_offset:  # not the 'Sheet:' line
+                for part in line.split(" | "):
+                    if found := cell_chapters(part, headings_only=True):
+                        starts.append((pos, found[0][1], found[0][2]))
+                        break
+            pos += len(line) + 1
+        bounds = [(sheet.start_offset, None, None), *starts]
+        for k, (start, label, title) in enumerate(bounds):
+            end = bounds[k + 1][0] - 1 if k + 1 < len(bounds) else sheet.end_offset
+            if k == 0 and starts and "\n" not in text[start:end].strip():  # only the 'Sheet:' line before the first clause
+                plans.append(_Plan("front_matter", start, end, None, None, None, sheet.name, "sheet name"))
+                continue
+            pieces = runs(start, end)
+            for j, (s, e) in enumerate(pieces):
+                name = label if k else None
+                fallback = f"{sheet.name} {label}" if k else sheet.name
+                if len(pieces) > 1:
+                    name = f"{name} part {j + 1}" if name else None
+                    fallback += f" part {j + 1}"
+                note = f"text sheet '{sheet.name}'" + (f": clause {label}" if k else "") + (f", part {j + 1} of {len(pieces)} (longer than sheet_max_chars={limit})" if len(pieces) > 1 else "")
+                plans.append(_Plan("numbered_paragraph", s, e, name, fallback, title if k else sheet.name, sheet.name, note))
+        notes.append(f"text sheet '{sheet.name}': {len(starts)} clause headings found in its cells" if starts
+                     else f"text sheet '{sheet.name}': no clause headings in its cells; cut by size (sheet_max_chars={limit})")
+
+    # A clause number names its unit when no other unit of the workbook has it; else the sheet name
+    # is put in front, else the row.
+    plain = Counter(p.label for p in plans if p.label)
+    qualified = Counter(f"{p.sheet} {p.label}" for p in plans if p.label)
+    for p in plans:
+        if p.kind in ("front_matter", "passage"):
+            chapter = None
+        elif p.label and plain[p.label] == 1:
+            chapter = p.label
+        elif p.label and qualified[f"{p.sheet} {p.label}"] == 1:
+            chapter = f"{p.sheet} {p.label}"
+        else:
+            chapter = p.fallback
+        add(p.kind, p.start, p.end, chapter, p.title, p.note)
     layouts = ", ".join(f"{s.name}: {s.layout}" for s in sheets)
-    return segments, [f"{len(sheets)} sheets, one unit each ({layouts})", *notes]
+    return segments, [f"{len(sheets)} sheets ({layouts}): table rows and text clauses are units, form sheets passages", *notes]
+
+
+_PROSE_ROW_SHARE = 0.3  # share of a table's rows with a sentence for one unit per row
+
+
+def _values(text: str, unit: list[SheetRow]) -> list[str]:
+    """The cell values of a unit's rows ('Section: 1.4 Special Processes' -> '1.4 Special Processes')."""
+    body = text[unit[0].start_offset : unit[-1].end_offset]
+    return [v.split(": ", 1)[-1].strip() for v in re.split(r" \| |\n", body) if v.strip()]
+
+
+def _heading_only(text: str, unit: list[SheetRow]) -> bool:
+    """A row that only heads the rows after it: no value of eight words or more and no clause
+    inside it, and either a clause heading ('1.4 Special Processes', next to a 'Compliance: 100%')
+    or a single short value that is not a question ('P5: Supplier Management')."""
+    if len(unit) > 1 or unit[0].clauses:
+        return False
+    values = _values(text, unit)
+    if not values or any(len(v.split()) >= _LONG_CELL_WORDS for v in values):
+        return False
+    if unit[0].title is not None:
+        return True
+    return len(values) == 1 and len(values[0].split()) >= 2 and not values[0].endswith("?") and values[0] != IMAGE_MARK
+
+
+def _unit_clause(unit: list[SheetRow]) -> tuple[str | None, str | None]:
+    """The clause of a unit: of its rows' clauses, the first that is not the section of the next
+    (a heading row '1.4 Special Processes' before '1.4.1 AIAG Special Processes' -> 1.4.1)."""
+    found = [(r.chapter, r.title) for r in unit if r.chapter]
+    if not found:
+        return None, None
+    i = next((k for k in range(len(found) - 1) if not is_parent(found[k][0], found[k + 1][0])), len(found) - 1)
+    return found[i]
+
+
+def _prose_share(text: str, units: list[list[SheetRow]]) -> float:
+    """Share of a table's units with a value of eight words or more (a written requirement)."""
+    def prose(unit: list[SheetRow]) -> bool:
+        body = text[unit[0].start_offset : unit[-1].end_offset]
+        return any(len(v.split(": ", 1)[-1].split()) >= _LONG_CELL_WORDS for v in re.split(r" \| |\n", body))
+    return sum(map(prose, units)) / len(units)
+
+
+@dataclass
+class _Plan:
+    kind: str
+    start: int
+    end: int
+    label: str | None  # clause number found in the cells
+    fallback: str | None  # name when the clause number is missing or not unique
+    title: str | None
+    sheet: str
+    note: str

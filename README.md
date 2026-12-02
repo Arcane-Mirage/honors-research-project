@@ -429,12 +429,18 @@ requirements, references, conflicts, nodes/edges added, model calls, tokens, sec
 (`input_formats: [.pdf, .docx, .xlsx, .xlsm]`; old binary `.doc`/`.xls` files are not read: save
 them as `.docx`/`.xlsx`); other files are listed as skipped in the build report. Word text is
 rendered with its automatic heading numbers written out, so chapters are found as in a PDF
-(`ingestion/docx.py`). An Excel workbook (`ingestion/xlsx.py`) with several sheets is analysed one
-sheet per unit (a long sheet in runs of whole rows, `chunking.sheet_max_chars`); a single table
-sheet one row per unit, each value written with its column name ('Requirement: The supplier
-shall ...'); a workbook of blank forms only as one passage, and the model is asked once what the
-form is for (`processing.spreadsheets.form_purpose`, shown on its graph node). `documents.yaml`
-can correct a sheet's guessed layout (`sheet_layout: {Matrix: table}`). Any document an analysed document
+(`ingestion/docx.py`); a table row with a clause number in its first cell ('0.1 | Topic | Text')
+starts a chapter too, and in a document with page or section breaks (a scan converted to Word)
+lines repeated at the top or bottom of the pages ('Page 3/15', a 'Copy' stamp) are removed like
+PDF headers (`processing.pdf_strip_repeated_lines`). In an Excel workbook (`ingestion/xlsx.py`)
+every table sheet is cut into rows, each value written with its column name ('Requirement: The
+supplier shall ...'); a clause number in a cell ('4.4 Source Inspection', '1.5.9. ...') starts a
+unit even in a row without the table's '#', a clause heading further inside a cell starts another,
+and units are named after their clause numbers. Data tables (code or name lists) go in runs of
+whole rows, and text sheets are cut at the clause headings in their cells (both up to
+`chunking.sheet_max_chars`). A workbook of blank forms only is one passage, and the model is asked
+once what the form is for (`processing.spreadsheets.form_purpose`, shown on its graph node).
+`documents.yaml` can correct a sheet's guessed layout (`sheet_layout: {Matrix: table}`). Any document an analysed document
 references becomes a node, also when it is not in the pool or nobody has it ("referenced only,
 content not provided").
 

@@ -24,6 +24,10 @@ detection, chapter splitting, grounding) treats it like a PDF's text:
   (the field's displayed result is kept), and the duplicate fallback copy of text boxes.
 * **Headers and footers** become ``InputDocument.running_lines`` (as for PDFs): a 'Document
   Number: ...' printed there identifies the document.
+* **Page furniture in the body** (with ``processing.pdf_strip_repeated_lines``): a document with
+  page or section breaks (a scan converted to Word has one section per page) is cut into pages
+  at them, and lines repeated at the top or bottom of most pages ('Page 3/15', a 'Copy' stamp, a
+  title printed on every page) are removed, as for PDFs, and kept as running lines.
 
 Requirement text is therefore verbatim relative to this rendering, not to the Word layout. Old
 binary .doc files are not supported (save them as .docx).
@@ -31,6 +35,7 @@ binary .doc files are not supported (save them as .docx).
 
 from __future__ import annotations
 
+import bisect
 import posixpath
 import re
 import xml.etree.ElementTree as ET
@@ -263,6 +268,7 @@ class _Reader:
         self.figures: list[DocxFigure] = []
         self.note_count = 0
         self.external_images = 0
+        self.page_starts: list[int] = [0]  # index of the first line of each page (section or page break)
 
     def _notes(self, member: str, kind: str) -> dict[str, str]:
         root = _xml(self.zf, member)
@@ -411,9 +417,20 @@ class _Reader:
             raise ValueError("no word/document.xml body (not a Word document?)")
         for block in self._blocks(body):
             if block.tag == _w("p"):
+                ppr = block.find(_w("pPr"))
+                before = (ppr is not None and ppr.find(_w("pageBreakBefore")) is not None) or block.find(f".//{_w('lastRenderedPageBreak')}") is not None
+                if before:
+                    self._page_break()
                 self._add_paragraph(block)
+                page_br = any(br.get(_w("type")) == "page" for br in block.iter(_w("br")))
+                if (ppr is not None and ppr.find(_w("sectPr")) is not None) or page_br:
+                    self._page_break()  # a section break (one per page in converted scans) or a page break
             else:
                 self._add_table(block)
+
+    def _page_break(self) -> None:
+        if self.page_starts[-1] != len(self.lines):
+            self.page_starts.append(len(self.lines))
 
     def running_lines(self) -> list[str]:
         lines: list[str] = []
@@ -430,19 +447,75 @@ class _Reader:
         return lines
 
 
-def read_docx(path) -> DocxContent:
-    """The rendered text of a .docx (see the module docstring)."""
+def _strip_page_lines(lines: list[str], page_starts: list[int], figures: list[DocxFigure], min_share: float):
+    """Lines repeated at the top or bottom of many pages (a page header, 'Page 3/15', a 'Copy' stamp
+    of a converted scan) are removed, as ``loader.strip_running_lines`` does for PDFs. Returns the
+    kept lines, the figures with their offsets moved, and the removed lines as first printed."""
+    from csr_lab.ingestion.loader import _EDGE_LINES, _line_key
+
+    bounds = [*page_starts, len(lines)]
+    pages = [range(a, b) for a, b in zip(bounds, bounds[1:], strict=False) if b > a]
+    edges = []
+    for page in pages:
+        filled = [i for i in page if lines[i].strip()]
+        edges.append(set(filled[:_EDGE_LINES] + filled[-_EDGE_LINES:]))
+    counts: dict[str, int] = {}
+    for edge in edges:
+        for key in {_line_key(lines[i]) for i in edge}:
+            counts[key] = counts.get(key, 0) + 1
+    everywhere: dict[str, int] = {}
+    for line in lines:
+        everywhere[_line_key(line)] = everywhere.get(_line_key(line), 0) + 1
+    # Sections are not always whole pages (a converted scan can have two on a page), so half the
+    # PDF share is enough, for lines that (almost) only ever stand at the top or bottom of one.
+    needed = max(3, int(min_share * len(pages) / 2 + 0.999))
+    repeated = {k for k, n in counts.items() if k and n >= needed and n >= 0.9 * everywhere[k]}
+    drop = {i for edge in edges for i in edge if _line_key(lines[i]) in repeated and " | " not in lines[i]}
+    if not drop:
+        return lines, figures, []
+    starts, pos = [], 0
+    for line in lines:
+        starts.append(pos)
+        pos += len(line) + 1
+    new_start, kept, pos = {}, [], 0
+    for i, line in enumerate(lines):
+        if i in drop:
+            continue
+        new_start[i] = pos
+        kept.append(line)
+        pos += len(line) + 1
+    moved = []
+    for f in figures:
+        i = bisect.bisect_right(starts, f.offset) - 1
+        if i in new_start:
+            moved.append(DocxFigure(offset=new_start[i] + f.offset - starts[i], part=f.part))
+    removed: dict[str, str] = {}  # pattern -> the line as first printed ('Page 1/15' for 'page /')
+    for i in sorted(drop):
+        text = " ".join(lines[i].split())
+        if text and not text.isdigit():
+            removed.setdefault(_line_key(text), text)
+    return kept, moved, list(removed.values())
+
+
+def read_docx(path, strip_repeated: bool = False, repeated_min_share: float = 0.5) -> DocxContent:
+    """The rendered text of a .docx (see the module docstring). ``strip_repeated``: remove lines
+    repeated at the top or bottom of most pages, where the document has page or section breaks."""
     with zipfile.ZipFile(path) as zf:
         reader = _Reader(zf)
         reader.body()
         warnings = []
         if reader.external_images:
             warnings.append(f"{reader.external_images} linked (not embedded) images were left out")
-        text = "\n".join(reader.lines).rstrip("\n")
+        lines, figures, removed = reader.lines, reader.figures, []
+        if strip_repeated and len(reader.page_starts) >= 3:
+            lines, figures, removed = _strip_page_lines(lines, reader.page_starts, figures, repeated_min_share)
+            if removed:
+                warnings.append(f"{len(removed)} lines repeated at the top or bottom of the {len(reader.page_starts)} pages were removed as page furniture")
+        text = "\n".join(lines).rstrip("\n")
         return DocxContent(
             text=text,
-            running_lines=reader.running_lines(),
-            figures=[f for f in reader.figures if f.offset < len(text)],
+            running_lines=[*reader.running_lines(), *(r for r in removed if r)],
+            figures=[f for f in figures if f.offset < len(text)],
             warnings=warnings,
         )
 

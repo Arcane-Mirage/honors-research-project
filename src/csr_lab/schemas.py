@@ -171,6 +171,11 @@ class SheetRow(_Model):
     start_offset: int = Field(ge=0)
     end_offset: int = Field(ge=0)
     continues: bool = Field(default=False, description="an image-only row, or a table row without its key column: part of the row above")
+    chapter: str | None = Field(default=None, description="clause number found in the row's cells ('4.3', '1.5.9')")
+    title: str | None = Field(default=None, description="heading text after that clause number, when it reads as a heading")
+    clauses: list[tuple[int, str, str | None]] = Field(
+        default_factory=list, description="later clause headings inside the row's cells: (offset, clause number, title); each starts a unit"
+    )
 
 
 class SheetSpan(_Model):

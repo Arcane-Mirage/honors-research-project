@@ -189,6 +189,26 @@ def _starts_from_toc(text: str, lines, entries, toc_span, fallback: bool = True)
     return starts, notes
 
 
+# A table row ('Clause | Topic | Text ...', cells joined by ' | ') whose first cell starts with a
+# clause number: '0.1 | Applicable documents | ...', '2.3.1 (Now in 5.1) | Basics | ...'.
+_ROW_LABEL_RE = re.compile(r"^[ \t]*(?P<label>\d{1,3}(?:\.\d{1,3}){0,6})\.?(?:[ \t]+[^|\n]{0,80}?)?[ \t]*\|(?P<rest>[^\n]*)$")
+_MAX_ROW_TITLE_WORDS = 12
+
+
+def _row_starts(text: str) -> list[_Start]:
+    """Table rows that start with a clause number. The whole row is the chapter's first line (its
+    cells say what the clause is); the next cell names it when it is short ('Topic')."""
+    starts = []
+    for start, _end, content in line_spans(text):
+        m = _ROW_LABEL_RE.match(content)
+        if not m or len(re.findall(r"[A-Za-z]{2,}", m["rest"])) < 3:
+            continue  # a grid of numbers is not a requirements table
+        nxt = m["rest"].split(" | ")[0].strip(" |")
+        title = nxt if nxt and len(nxt.split()) <= _MAX_ROW_TITLE_WORDS else None
+        starts.append(_Start(start, start, m["label"], title))
+    return starts
+
+
 def _starts_from_labels(doc: InputDocument) -> list[_Start]:
     starts = []
     for seg in segment_document(doc):
@@ -199,7 +219,11 @@ def _starts_from_labels(doc: InputDocument) -> list[_Start]:
             starts.append(_Start(seg.line_start_offset, min(body, len(doc.text or "")), seg.label, seg.title))
         else:  # '1.2 The supplier shall ...': the chapter text starts right after the label
             starts.append(_Start(seg.line_start_offset, seg.start_offset, seg.label, None))
-    return starts
+    # A clause number in the first cell of a table row starts a chapter too (a table of clauses,
+    # one requirement per row); a row found above keeps its own start.
+    taken = {s.line_start for s in starts}
+    starts += [s for s in _row_starts(doc.text or "") if s.line_start not in taken]
+    return sorted(starts, key=lambda s: s.line_start)
 
 
 def split_chapters(doc: InputDocument, settings: ChunkingSettings) -> tuple[list[Segment], list[str]]:

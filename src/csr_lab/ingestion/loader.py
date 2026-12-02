@@ -558,13 +558,21 @@ def _page_list(pages: list[int]) -> str:
     return ", ".join(out)
 
 
-def load_docx_file(path: Path, registry_entry: RegistryEntry | None = None, images: ImageSettings | None = None) -> InputDocument:
-    """A Word document, rendered as text by ``ingestion/docx.py`` (numbering written out, tables as rows)."""
+def load_docx_file(
+    path: Path,
+    registry_entry: RegistryEntry | None = None,
+    images: ImageSettings | None = None,
+    *,
+    strip_repeated: bool = False,
+    repeated_min_share: float = 0.5,
+) -> InputDocument:
+    """A Word document, rendered as text by ``ingestion/docx.py`` (numbering written out, tables as
+    rows). ``strip_repeated``: remove lines repeated at the top or bottom of its pages (PDF setting)."""
     from csr_lab.ingestion.docx import read_docx
 
     raw = path.read_bytes()
     try:
-        content = read_docx(path)
+        content = read_docx(path, strip_repeated=strip_repeated, repeated_min_share=repeated_min_share)
     except Exception as exc:  # noqa: BLE001 - zip and XML errors of damaged or mislabelled files
         return InputDocument(
             document_id=document_node_id(_identifier_from_filename(path)),
@@ -706,7 +714,7 @@ def load_document(
             transcription_unavailable=transcription_unavailable,
         )
     if suffix == ".docx":
-        return load_docx_file(path, entry, images)
+        return load_docx_file(path, entry, images, strip_repeated=pdf_strip_repeated_lines, repeated_min_share=pdf_repeated_line_min_share)
     if suffix in (".xlsx", ".xlsm"):
         return load_xlsx_file(path, entry, images)
     if suffix == ".json":
