@@ -215,11 +215,24 @@ class ProcessingSettings(_Settings):
         default=True,
         description="read documents.yaml next to the input files (identifiers, titles, aliases; ingestion/loader.py)",
     )
+    name_aliases: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Other spellings of words in document names, {preferred: [aliases]}, e.g. {Formel Q: [Formula Q]}: "
+        "names are compared with the aliases replaced (extraction/normalization.py)",
+    )
     grounding_artifact_match: bool = Field(
         default=True,
         description="Quotes that differ from the source only by spaces and dashes ('s upplier', 'require-\\nments') "
         "still count as found (match kind artifact_normalized). False: whitespace differences only.",
     )
+
+    @field_validator("name_aliases")
+    @classmethod
+    def _aliases_unambiguous(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        from csr_lab.extraction.normalization import name_alias_table  # lazy: normalization imports schemas
+
+        name_alias_table(value)  # raises ValueError for an ambiguous or chained alias
+        return value
 
 
 class VerificationSettings(_Settings):
@@ -772,7 +785,15 @@ def load_config(
     overrides = dict(overrides or {})
     if "llm" in overrides:
         overrides["llm"] = expand_llm_block(overrides["llm"])
-    return AppConfig.model_validate(deep_merge(data, overrides))
+    return _install(AppConfig.model_validate(deep_merge(data, overrides)))
+
+
+def _install(config: AppConfig) -> AppConfig:
+    """Settings the pure helper modules read globally: the name aliases (extraction/normalization.py)."""
+    from csr_lab.extraction.normalization import set_name_aliases
+
+    set_name_aliases(config.processing.name_aliases)
+    return config
 
 
 def load_experiments_file(path: str | Path | None = None) -> dict[str, Any]:
@@ -821,4 +842,4 @@ def apply_experiment(config: AppConfig, experiment: ExperimentConfig) -> AppConf
             "evaluation": deep_merge(reader.get("evaluation") or {}, experiment.evaluation),
         },
     )
-    return AppConfig.model_validate(merged)
+    return _install(AppConfig.model_validate(merged))

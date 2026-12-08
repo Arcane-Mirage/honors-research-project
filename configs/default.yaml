@@ -187,6 +187,11 @@ processing:
     form_max_chars: 40000            # most characters of a form sent with that question
     purpose_cache: outputs/cache/form_purposes          # delete to ask again
   document_registry: true           # read documents.yaml next to the files (identifiers, titles, aliases)
+  # Other spellings of words in document names, for every document at once (documents.yaml aliases
+  # are per document). Names are compared with the aliases replaced, so "Formula Q Konkret" is
+  # "Formel Q Konkret". Whole words, case and punctuation ignored. {preferred spelling: [aliases]}
+  name_aliases:
+    Formel Q: [Formula Q]
   grounding_artifact_match: true     # quotes differing only by spaces/dashes ('s upplier') still count as found
 
 evaluation:

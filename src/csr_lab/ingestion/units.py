@@ -153,6 +153,22 @@ def paragraph_batches(text: str, batch_words: int) -> list[tuple[int, int]]:
         pos = m.end()
     if text[pos:].strip():
         paragraphs.append((pos, len(text.rstrip())))
+    # PDF text often has no blank lines at all: a "paragraph" over the budget is cut at its line
+    # breaks instead, so the whole document never becomes one batch.
+    split: list[tuple[int, int]] = []
+    for p_start, p_end in paragraphs:
+        if len(text[p_start:p_end].split()) <= batch_words:
+            split.append((p_start, p_end))
+            continue
+        line_start = p_start
+        for m in re.finditer(r"\n", text[p_start:p_end]):
+            cut = p_start + m.start()
+            if text[line_start:cut].strip():
+                split.append((line_start, cut))
+            line_start = cut + 1
+        if text[line_start:p_end].strip():
+            split.append((line_start, p_end))
+    paragraphs = split
     batches: list[tuple[int, int]] = []
     start = end = None
     words = 0

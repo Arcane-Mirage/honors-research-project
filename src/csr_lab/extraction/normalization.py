@@ -17,7 +17,9 @@ What it does:
 * splits "IDENTIFIER - Title" at a spaced dash ("CVS10 - Commercial Vehicle Standard 10");
 * joins spaced identifiers whose parts are upper-case codes ("STD 3868" -> "STD-3868"),
   skipping volume words ("VDA Volume 6.3" -> "VDA-6.3");
-* prefers an identifier with letters over a bare number ("CVS10 ... Standard 10" -> "CVS10").
+* prefers an identifier with letters over a bare number ("CVS10 ... Standard 10" -> "CVS10");
+* compares document names with configured aliases replaced ("Formula Q" -> "Formel Q";
+  ``processing.name_aliases``, see "Name aliases" below).
 
 ``ParsedIdentifier.compact`` is the identifier with the spaces between its parts removed
 ("CVS 10" -> "CVS10"). Identifiers whose compact forms are equal differ only by spaces;
@@ -57,7 +59,8 @@ _COLON_YEAR_RE = re.compile(r"(?<=\d):(?P<year>(?:19|20)\d{2})\b")
 _TITLE_DASH = " - "  # 'CVS10 - Commercial Vehicle Standard 10' (dashes are unified first)
 _VOLUME_WORDS = {"volume", "vol", "vol.", "band", "bd."}  # 'VDA Volume 6.3' == 'VDA 6.3'
 _ONE_SIDED_HYPHEN_RE = re.compile(r"(?<=[A-Za-z0-9]) -(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])- (?=[A-Za-z0-9])")
-_CODE_TOKEN_RE = re.compile(r"^[A-Z]{1,8}$")
+# 'STD', and joint publishers 'ISO/IEC', 'ISO/SAE', 'ISO/TS' ('ISO/IEC 33000' -> 'ISO/IEC-33000', not '33000')
+_CODE_TOKEN_RE = re.compile(r"^[A-Z]{1,8}(?:/[A-Z]{1,8})*$")
 _PAREN_NAME_RE = re.compile(r"\(([^()]{3,80})\)")
 
 ARTICLES = {"the", "a", "an", "per", "see"}
@@ -135,7 +138,7 @@ def normalize_location(location: str | None) -> str | None:
 
 
 def normalize_name(name: str) -> str:
-    words = _clean(name).split()
+    words = _clean(apply_name_aliases(name)).split()
     while words and words[0].lower() in ARTICLES:
         words = words[1:]
     return " ".join(words).upper()
@@ -267,9 +270,17 @@ def canonical_input_identifier(identifier: str) -> str:
     return parsed.canonical or re.sub(r"\s+", "-", _clean(identifier).upper())
 
 
-def non_document_reason(canonical: str | None, preceding_text: str = "") -> str | None:
+# A word that names a document type, in the mention itself or just before it: the number after
+# it is a document's ("Directive 2000/53/EC", "Regulation (EU) No 1103/2010", "VW standard 80132"),
+# even when the canonical form keeps only the number.
+_DOC_CUES = re.compile(r"\b(?:standards?|norms?|directives?|regulations?|decisions?|specifications?)\b", re.IGNORECASE)
+
+
+def non_document_reason(canonical: str | None, preceding_text: str = "", raw: str = "") -> str | None:
     """Return why an identifier looks like an ordinary number, or None if it may be a document."""
     if canonical is None:
+        return None
+    if _DOC_CUES.search(raw) or _DOC_CUES.search(preceding_text[-30:]):
         return None
     if _SECTION_NUMBER_RE.match(canonical):
         return "looks like a section number or quantity, not a document identifier"
@@ -308,9 +319,71 @@ def near_duplicates(identifiers: list[str]) -> list[tuple[str, str]]:
 _MIN_SUFFIX_WORDS = 3
 
 
-def name_match_key(name: str) -> str:
-    """Words only, upper-case: 'Formel Q – konkret' == 'FORMEL Q KONKRET' == 'formel q konkret'."""
+def _word_key(name: str) -> str:
     return " ".join(re.findall(r"[^\W_]+", name.upper()))
+
+
+def name_match_key(name: str) -> str:
+    """Words only, upper-case: 'Formel Q – konkret' == 'FORMEL Q KONKRET' == 'formel q konkret'.
+    Name aliases are replaced first ('Formula Q Konkret' -> 'FORMEL Q KONKRET')."""
+    return _word_key(apply_name_aliases(name))
+
+
+# ---------------------------------------------------------------------------
+# Name aliases (processing.name_aliases in default.yaml)
+# ---------------------------------------------------------------------------
+# Other spellings of words in document names: 'Formula Q' is 'Formel Q' (a translated document
+# names the series in English). Every name is compared with its aliases replaced by the preferred
+# spelling, so "Formula Q Konkret" matches a documents.yaml title "Formel Q konkret", two name-only
+# mentions of either spelling become one document, and issuer patterns written for the preferred
+# spelling ('formel[\s-]*q') match the alias too. Whole words are matched, ignoring case and
+# punctuation ('formula-Q'). Installed by ``config.load_config`` (``set_name_aliases``).
+
+_alias_re: re.Pattern[str] | None = None
+_alias_target: dict[str, str] = {}
+
+
+def name_alias_table(aliases: dict[str, list[str]]) -> dict[str, str]:
+    """{word key of an alias: preferred spelling}. Raises ValueError for an empty alias, an alias
+    given for two spellings, or a preferred spelling that is another one's alias (a chain)."""
+    table: dict[str, str] = {}
+    for preferred, variants in aliases.items():
+        if not _word_key(preferred):
+            raise ValueError(f"name alias target {preferred!r} has no words")
+        for variant in variants:
+            key = _word_key(variant)
+            if not key:
+                raise ValueError(f"name alias {variant!r} (of {preferred!r}) has no words")
+            if key == _word_key(preferred):
+                continue
+            if table.get(key, preferred) != preferred:
+                raise ValueError(f"name alias {variant!r} is given for both {table[key]!r} and {preferred!r}")
+            table[key] = preferred
+    for preferred in aliases:
+        if (other := table.get(_word_key(preferred))) is not None:
+            raise ValueError(f"{preferred!r} is itself an alias of {other!r}; list its aliases under {other!r}")
+    return table
+
+
+def set_name_aliases(aliases: dict[str, list[str]] | None) -> None:
+    """Install ``{preferred spelling: [aliases]}`` for every name comparison (empty: none)."""
+    global _alias_re, _alias_target
+    table = name_alias_table(aliases or {})
+    if not table:
+        _alias_re, _alias_target = None, {}
+        return
+    # Longest first, so 'Formula Q New Parts' wins over 'Formula Q' when both are listed.
+    alternatives = sorted(table, key=lambda k: (-len(k.split()), -len(k)))
+    body = "|".join(r"[\W_]+".join(map(re.escape, k.split())) for k in alternatives)
+    _alias_re = re.compile(rf"(?<![^\W_])(?:{body})(?![^\W_])", re.IGNORECASE)
+    _alias_target = table
+
+
+def apply_name_aliases(name: str) -> str:
+    """``name`` with every alias replaced by its preferred spelling ('Formula Q Konkret' -> 'Formel Q Konkret')."""
+    if _alias_re is None or not name:
+        return name
+    return _alias_re.sub(lambda m: _alias_target.get(_word_key(m.group(0)), m.group(0)), name)
 
 
 def is_word_suffix(a: str, b: str, min_words: int = _MIN_SUFFIX_WORDS) -> bool:

@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 
 from csr_lab.config import IssuerSpec
 from csr_lab.drafts import MentionDraft, PipelineError
+from csr_lab.extraction.normalization import apply_name_aliases
 from csr_lab.ids import document_family_id
 from csr_lab.prompts import issuers as issuer_prompt
 from csr_lab.schemas import CoverageLimitation, InputDocument, IssuerAssignment
@@ -103,7 +104,7 @@ class IssuerCatalog:
 
     def by_rules(self, texts: list[str]) -> str | None:
         """The first issuer whose pattern matches one of ``texts`` (tried in order: identifier first)."""
-        for text in texts:
+        for text in dict.fromkeys(t for raw in texts for t in (raw, apply_name_aliases(raw))):  # 'Formula Q' as 'Formel Q'
             for name, patterns in self._patterns:
                 if any(p.search(text) for p in patterns):
                     return name

@@ -9,7 +9,16 @@ from pathlib import Path
 import pytest
 from helpers import make_pdf
 
-from csr_lab.extraction.normalization import NameIndex, name_match_key
+from csr_lab.config import IssuerSpec, load_config
+from csr_lab.extraction.issuers import IssuerCatalog
+from csr_lab.extraction.normalization import (
+    NameIndex,
+    apply_name_aliases,
+    name_match_key,
+    normalize_name,
+    reference_key,
+    set_name_aliases,
+)
 from csr_lab.ingestion.loader import RegistryEntry, load_bundle, load_document, load_registry, running_title, strip_running_lines
 from csr_lab.pipelines.run import analyze_files, run_analysis
 from csr_lab.schemas import ResolutionMethod
@@ -124,6 +133,39 @@ def test_name_keys_ignore_case_punctuation_and_spacing():
         assert index.resolve(name) == "FQK", name
     assert index.resolve("Formel Q Capability") is None
     assert index.resolve("Q konkret") is None  # a two-word suffix is too short to be safe
+
+
+@pytest.fixture
+def name_aliases():
+    """Install name aliases for one test and restore none afterwards (they are module state)."""
+    yield set_name_aliases
+    set_name_aliases({})
+
+
+def test_name_aliases_are_replaced_before_names_are_compared(name_aliases):
+    name_aliases({"Formel Q": ["Formula Q", "FormelQ"]})
+    index = _name_index([RegistryEntry(identifier="FQK", title="Formel Q konkret")])
+    for name in ("Formula Q Konkret", "formula-q konkret", "VW Formula Q Konkret", "FormelQ konkret"):
+        assert index.resolve(name) == "FQK", name
+    assert normalize_name("the Formula Q Capability") == "FORMEL Q CAPABILITY"
+    assert reference_key(None, name="Formula Q Capability") == reference_key(None, name="Formel Q Capability")
+    assert apply_name_aliases("Formulary Q") == "Formulary Q"  # whole words only
+    issuer = IssuerCatalog([IssuerSpec(name="Volkswagen Group", patterns=[r"formel[\s-]*q"])])
+    assert issuer.by_rules(["Formula Q Capability"]) == "Volkswagen Group"
+
+
+def test_name_aliases_must_be_unambiguous(name_aliases):
+    with pytest.raises(ValueError, match="both"):
+        name_aliases({"Formel Q": ["Formula Q"], "Formel R": ["formula-q"]})
+    with pytest.raises(ValueError, match="itself an alias"):
+        name_aliases({"Formel Q": ["Formula Q"], "Formula Q": ["FQ"]})
+    with pytest.raises(ValueError):
+        load_config(overrides={"processing": {"name_aliases": {"Formel Q": ["", "Formula Q"]}}})
+
+
+def test_default_config_installs_its_name_aliases(name_aliases):
+    load_config()
+    assert name_match_key("Formula Q konkret") == "FORMEL Q KONKRET"
 
 
 def test_ambiguous_names_are_not_resolved():

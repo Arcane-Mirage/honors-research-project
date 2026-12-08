@@ -136,7 +136,7 @@ def verify_pass(
                 event(req.requirement_id, m, m.raw_identifier, "rejected", m.inactive_reason)
                 continue
             preceding = text[max(0, span[0] - 30) : span[0]]
-            reason = non_document_reason(m.canonical, preceding) if settings.reject_distractors else None
+            reason = non_document_reason(m.canonical, preceding, m.raw_identifier) if settings.reject_distractors else None
             if reason:
                 m.active, m.inactive_reason = False, reason
                 event(req.requirement_id, m, m.raw_identifier, "rejected", reason)
@@ -189,7 +189,7 @@ def verify_pass(
                 parsed = parse_identifier(token)
                 if parsed.key in keys or (parsed.canonical and parsed.canonical in keys):
                     continue
-                if non_document_reason(parsed.canonical, text[max(0, start - 30) : start]):
+                if non_document_reason(parsed.canonical, text[max(0, start - 30) : start], token):
                     continue
                 key = f"audit:{req.requirement_id}:{parsed.key}"
                 if key in examined or any(c.key == key for c in req_candidates):
