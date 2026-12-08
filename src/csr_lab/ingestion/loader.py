@@ -1,6 +1,6 @@
 """src/csr_lab/ingestion/loader.py
 
-Load input documents (.txt, .pdf, .json, Word .docx, Excel .xlsx/.xlsm) into ``InputDocument`` records.
+Load input documents (.txt, .pdf with a text layer, .json, Word .docx) into ``InputDocument`` records.
 
 The document header (identifier, title, revision, effective date) is read with a
 few regular expressions. For PDFs, the running header/footer lines that
@@ -57,12 +57,7 @@ Text fidelity rules:
 * PDF text is whatever ``pypdf`` extracts. Requirement text is therefore
   verbatim *relative to the parser's output*, not to the visual PDF.
 * A PDF page with no extractable text (a scan) is skipped, and a PDF without any is marked
-  ``unsupported``, unless ``processing.images.scanned_pages: transcribe``: then a vision model
-  reads the page image and its transcription is the page's text (``ingestion/transcription.py``;
-  ``InputDocument.transcribed_pages``).
-* With ``processing.images.chapter_figures`` the figures on each page are listed
-  (``InputDocument.images``) and shown to the model with the chapters on that page
-  (``ingestion/images.py``).
+  ``unsupported``. Images are not read.
 """
 
 from __future__ import annotations
@@ -73,21 +68,17 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from csr_lab.config import ChunkingSettings, ImageSettings
+from csr_lab.config import ChunkingSettings
 from csr_lab.extraction.normalization import canonical_input_identifier, normalize_revision
 from csr_lab.ids import document_node_id, slug
 from csr_lab.ingestion.chapters import split_chapters
 from csr_lab.schemas import InputDocument, PageSpan
 
-if TYPE_CHECKING:
-    from csr_lab.ingestion.transcription import PageTranscriber
-
-SUPPORTED_SUFFIXES = {".txt", ".pdf", ".json", ".docx", ".xlsx", ".xlsm"}
+SUPPORTED_SUFFIXES = {".txt", ".pdf", ".json", ".docx"}
 _HEADER_SCAN_LINES = 25
 
 _DOC_ID_RE = re.compile(
@@ -120,9 +111,6 @@ class RegistryEntry(BaseModel):
     follows_structure_of: str | None = Field(default=None, description="identifier of the document whose chapter numbering this one follows")
     takes_precedence_over: list[str] = Field(default_factory=list, description="identifiers this document takes precedence over")
     issuer: str | None = Field(default=None, description="who issued the document (wins over issuer classification)")
-    sheet_layout: dict[str, Literal["table", "text", "form"]] = Field(
-        default_factory=dict, description="Excel: layout per sheet name ('*': every sheet) when the guess is wrong (ingestion/xlsx.py)"
-    )
 
     @model_validator(mode="after")
     def _identified(self) -> RegistryEntry:
@@ -452,13 +440,8 @@ def load_pdf_file(
     strip_repeated: bool = False,
     repeated_min_share: float = 0.5,
     registry_entry: RegistryEntry | None = None,
-    images: ImageSettings | None = None,
-    transcriber: PageTranscriber | None = None,
-    transcription_unavailable: str | None = None,
 ) -> InputDocument:
-    """``images``: list the figures (``images.chapter_figures``); ``transcriber``: transcribe pages
-    without a text layer (``ingestion/transcription.py``); ``transcription_unavailable``: why there is
-    no transcriber although transcription is on (reported when the PDF has such pages)."""
+    """A PDF's text layer, page by page. Pages without text (scans) are skipped."""
     if backend not in PDF_BACKENDS:
         raise UnsupportedInputError(f"unknown pdf_backend {backend!r}; choose from {PDF_BACKENDS}")
     raw = path.read_bytes()
@@ -482,25 +465,6 @@ def load_pdf_file(
 
     warnings: list[str] = []
     running: list[str] = []
-    transcribed: list[int] = []
-    no_text = [n for n, t in enumerate(page_texts, start=1) if len(t.strip()) < min_chars_per_page]
-    if no_text and transcriber is not None:
-        try:
-            texts, notes = transcriber.transcribe(path, _sha256(raw), no_text)
-        except Exception as exc:  # noqa: BLE001 - an unreadable page image must not stop the load
-            texts, notes = {}, [f"transcription failed: {str(exc)[:200]}"]
-        warnings += notes
-        for n, t in texts.items():
-            if len(t.strip()) >= min_chars_per_page:
-                page_texts[n - 1] = _normalise_newlines(t)
-                transcribed.append(n)
-        if transcribed:
-            warnings.append(
-                f"pages {_page_list(transcribed)} have no text layer (scanned); their text was transcribed from the page image by "
-                f"{transcriber.config.llm.model} and is verbatim relative to that transcription, not to the PDF"
-            )
-    elif no_text and transcription_unavailable:
-        warnings.append(transcription_unavailable)
     if strip_repeated:
         page_texts, removed, running = strip_running_lines(page_texts, repeated_min_share)
         if removed:
@@ -519,49 +483,25 @@ def load_pdf_file(
         offset += len(page_text) + 1  # +1 for the joining newline
     text = "\n".join(parts)
 
-    hint = "" if transcriber is not None else " Set processing.images.scanned_pages: transcribe (with a vision model) to read them from the page image."
     if not page_texts or len(empty_pages) == len(page_texts):
         status = "unsupported"
-        warnings.append(f"PDF has no extractable text (possibly a scanned document); the document was not analysed.{hint}")
+        warnings.append("PDF has no extractable text (possibly a scanned document); the document was not analysed. Only PDFs with a text layer are read.")
     elif empty_pages:
         status = "partial"
-        warnings.append(f"pages without extractable text were skipped: {empty_pages}.{hint}")
+        warnings.append(f"pages without extractable text were skipped: {empty_pages}")
     else:
         status = "ok"
     warnings.append(f"requirement text is verbatim relative to the {backend} extracted text")
-    figures = []
-    if images is not None and images.chapter_figures and status != "unsupported":
-        from csr_lab.ingestion.images import ImageSupportError, list_figures
-
-        try:
-            figures, notes = list_figures(path, images, skip_pages=transcribed)
-            warnings += notes
-        except ImageSupportError as exc:
-            warnings.append(f"figures not listed: {exc}")
-        except Exception as exc:  # noqa: BLE001 - PDF libraries raise many types; text analysis goes on
-            warnings.append(f"figures could not be read: {str(exc)[:200]}")
     doc = _build_document(
         path=path, text=text, raw=raw, fmt="pdf", pages=pages, parse_status=status, warnings=warnings,
         running_lines=running, registry_entry=registry_entry,
     )
-    return doc.model_copy(update={"transcribed_pages": transcribed, "images": figures, "file_path": str(path.resolve())})
-
-
-def _page_list(pages: list[int]) -> str:
-    """'1-3, 7' for [1, 2, 3, 7]."""
-    out: list[str] = []
-    for n in pages:
-        if out and out[-1].split("-")[-1] == str(n - 1):
-            out[-1] = f"{out[-1].split('-')[0]}-{n}"
-        else:
-            out.append(str(n))
-    return ", ".join(out)
+    return doc.model_copy(update={"file_path": str(path.resolve())})
 
 
 def load_docx_file(
     path: Path,
     registry_entry: RegistryEntry | None = None,
-    images: ImageSettings | None = None,
     *,
     strip_repeated: bool = False,
     repeated_min_share: float = 0.5,
@@ -592,72 +532,11 @@ def load_docx_file(
     status = "ok" if text.strip() else "unsupported"
     if status == "unsupported":
         warnings.append("Word document contains no text")
-    figures = []
-    if images is not None and images.chapter_figures and content.figures:
-        from csr_lab.ingestion.images import ImageSupportError, list_docx_figures
-
-        try:
-            figures, notes = list_docx_figures(path, content.figures, images)
-            warnings += notes
-        except ImageSupportError as exc:
-            warnings.append(f"figures not listed: {exc}")
     doc = _build_document(
         path=path, text=text, raw=raw, fmt="docx", parse_status=status, warnings=warnings,
         running_lines=content.running_lines, registry_entry=registry_entry,
     )
-    return doc.model_copy(update={"images": figures, "file_path": str(path.resolve())})
-
-
-def load_xlsx_file(path: Path, registry_entry: RegistryEntry | None = None, images: ImageSettings | None = None) -> InputDocument:
-    """An Excel workbook, rendered as text by ``ingestion/xlsx.py`` (one line per row, table rows with
-    their column names). The document header ('Document No.: QF-12') is read from the top rows of
-    the first sheet and from the page header/footer."""
-    from csr_lab.ingestion.xlsx import read_xlsx
-
-    raw = path.read_bytes()
-    try:
-        content = read_xlsx(path, registry_entry.sheet_layout if registry_entry else None)
-    except Exception as exc:  # noqa: BLE001 - zip and XML errors of damaged or mislabelled files
-        return InputDocument(
-            document_id=document_node_id(_identifier_from_filename(path)),
-            canonical_identifier=_identifier_from_filename(path),
-            identifier_source="filename",
-            filename=path.name,
-            format="xlsx",
-            sha256=_sha256(raw),
-            char_count=0,
-            parse_status="failed",
-            warnings=[f"Excel workbook could not be read (only .xlsx/.xlsm are supported, not .xls or .xlsb): {str(exc)[:200]}"],
-            text="",
-        )
-    text = content.text
-    warnings = [*content.warnings, "requirement text is verbatim relative to the workbook's text as rendered by csr-lab "
-                "(one line per row, cells separated by ' | ', table values with their column names)"]
-    status = "ok" if text.strip() else "unsupported"
-    if status == "unsupported":
-        warnings.append("Excel workbook contains no text")
-    header_id, header_title, header_rev = parse_header(content.header_text)
-    figures = []
-    if images is not None and images.chapter_figures and content.figures:
-        from csr_lab.ingestion.images import ImageSupportError, list_docx_figures
-
-        try:
-            figures, notes = list_docx_figures(path, content.figures, images, groups=content.figure_sheets)
-            warnings += notes
-        except ImageSupportError as exc:
-            warnings.append(f"figures not listed: {exc}")
-    doc = _build_document(
-        path=path, text=text, raw=raw, fmt="xlsx", parse_status=status, warnings=warnings,
-        identifier=header_id, identifier_source="header" if header_id else None, revision=header_rev,
-        title=content.title or header_title, effective_date=parse_effective_date(content.header_text),
-        running_lines=content.running_lines, registry_entry=registry_entry,
-    )
-    update: dict = {"images": figures, "sheets": content.sheets, "file_path": str(path.resolve())}
-    if doc.title_source == "explicit" and not content.title:
-        update["title_source"] = "header"  # read from the top rows, not the workbook's title property
-    if doc.title and doc.title.startswith("Sheet: "):
-        update.update(title=None, title_source=None)  # the rendered sheet heading is not a title
-    return doc.model_copy(update=update)
+    return doc.model_copy(update={"file_path": str(path.resolve())})
 
 
 def load_json_file(path: Path, registry_entry: RegistryEntry | None = None) -> InputDocument:
@@ -690,12 +569,8 @@ def load_document(
     pdf_strip_repeated_lines: bool = False,
     pdf_repeated_line_min_share: float = 0.5,
     registry: DocumentRegistry | None = None,
-    images: ImageSettings | None = None,
-    transcriber: PageTranscriber | None = None,
-    transcription_unavailable: str | None = None,
 ) -> InputDocument:
-    """Load one file; ``registry`` (``documents.yaml``) entries for it win over its header.
-    ``images``, ``transcriber``: PDF figures and scanned pages (``load_pdf_file``)."""
+    """Load one file; ``registry`` (``documents.yaml``) entries for it win over its header."""
     path = Path(path)
     suffix = path.suffix.lower()
     entry = registry.for_file(path.name) if registry else None
@@ -709,14 +584,9 @@ def load_document(
             strip_repeated=pdf_strip_repeated_lines,
             repeated_min_share=pdf_repeated_line_min_share,
             registry_entry=entry,
-            images=images,
-            transcriber=transcriber,
-            transcription_unavailable=transcription_unavailable,
         )
     if suffix == ".docx":
-        return load_docx_file(path, entry, images, strip_repeated=pdf_strip_repeated_lines, repeated_min_share=pdf_repeated_line_min_share)
-    if suffix in (".xlsx", ".xlsm"):
-        return load_xlsx_file(path, entry, images)
+        return load_docx_file(path, entry, strip_repeated=pdf_strip_repeated_lines, repeated_min_share=pdf_repeated_line_min_share)
     if suffix == ".json":
         return load_json_file(path, entry)
     raise UnsupportedInputError(f"unsupported input type: {path.name} (supported: {sorted(SUPPORTED_SUFFIXES)})")
@@ -729,7 +599,6 @@ def processing_load_options(processing) -> dict:
         "pdf_backend": processing.pdf_backend,
         "pdf_strip_repeated_lines": processing.pdf_strip_repeated_lines,
         "pdf_repeated_line_min_share": processing.pdf_repeated_line_min_share,
-        "images": processing.images,
     }
 
 

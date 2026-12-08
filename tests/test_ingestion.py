@@ -64,7 +64,7 @@ def test_scanned_pdf_is_unsupported(tmp_path, config):
     path.write_bytes(make_pdf([[], []]))
     doc = load_document(path)
     assert doc.parse_status == "unsupported"
-    assert any("scanned_pages: transcribe" in w for w in doc.warnings)
+    assert any("no extractable text" in w for w in doc.warnings)
     result = run_analysis([doc], strategy="single_pass", config=config)
     assert result.status == "failed" and result.requirements == []
 

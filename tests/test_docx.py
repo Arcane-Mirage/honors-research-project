@@ -1,21 +1,19 @@
 """tests/test_docx.py
 
 Word documents (``ingestion/docx.py``): automatic numbering written out, contents entries, tables,
-footnotes, tracked changes, hidden text, headers, and figures placed in their chapter.
+footnotes, tracked changes, hidden text, headers; an image becomes '[image]' in the text.
 """
 
 from __future__ import annotations
 
-import io
-import json
 import zipfile
 
 import pytest
 
-from csr_lab.config import ChunkingSettings, load_config
+from csr_lab.config import ChunkingSettings
 from csr_lab.ingestion.chapters import split_chapters
-from csr_lab.ingestion.loader import expand_inputs, load_document, processing_load_options
-from csr_lab.pipelines.run import load_inputs, run_analysis
+from csr_lab.ingestion.loader import expand_inputs, load_document
+from csr_lab.pipelines.run import run_analysis
 
 NS = (
     'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
@@ -85,14 +83,6 @@ RELS = """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/r
 <Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>
 <Relationship Id="rIdHdr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
 </Relationships>"""
-
-
-def png(width: int, height: int) -> bytes:
-    from PIL import Image
-
-    out = io.BytesIO()
-    Image.new("RGB", (width, height), "red").save(out, "PNG")
-    return out.getvalue()
 
 
 def make_docx(path, body: str = BODY, image: bytes | None = None) -> None:
@@ -178,38 +168,6 @@ def test_a_converted_scan_loses_its_page_lines_and_its_clause_rows_are_chapters(
     ]
     assert units[0].text == "0.1 | Applicable documents | Specific safeguard clauses take precedence over the general rule of Formula Q."
     assert all(s.text == doc.text[s.start_offset : s.end_offset] for s in segments)
-
-
-def test_word_figure_goes_with_its_chapter(tmp_path):
-    pytest.importorskip("PIL")
-    from test_images import Recording, images_in
-
-    from csr_lab.llm.interface import message_text
-
-    path = tmp_path / "figures.docx"
-    make_docx(path, image=png(300, 200))
-    config = load_config(overrides={"llm": {"vision": True, "mock": {"reference_miss_rate": 0.0}}, "processing": {"images": {"chapter_figures": True}}})
-    docs, _ = load_inputs([path], config)
-    [fig] = docs[0].images
-    assert fig.offset == docs[0].text.index("[image]") and fig.page_number is None
-    provider = Recording(config)
-    run_analysis(docs, strategy="staged", config=config, provider=provider)
-    [call] = [r for r in provider.requests if r.task == "reference_extraction"]
-    payload = json.loads(message_text(call.messages[1]).split("<input_json>")[1].split("</input_json>")[0])
-    assert {u["chapter"]: u.get("figures") for u in payload["requirements"]} == {"1": None, "2.1": ["FIG1"], "2.2": None}
-    assert len(images_in(call)) == 1
-    assert "FIG1: figure in chapter 2.1 of DOCX-1" in [part.get("text") for part in call.messages[1]["content"]]
-
-
-def test_small_or_unreadable_word_images_are_left_out(docx_path, tmp_path):
-    pytest.importorskip("PIL")
-    config = load_config(overrides={"processing": {"images": {"chapter_figures": True}}})
-    doc = load_document(docx_path, **processing_load_options(config.processing))  # media is not an image
-    assert doc.images == [] and any("could not be read" in w for w in doc.warnings)
-    small = tmp_path / "small.docx"
-    make_docx(small, image=png(20, 20))
-    doc = load_document(small, **processing_load_options(config.processing))
-    assert doc.images == [] and any("smaller than" in w for w in doc.warnings)
 
 
 def test_bad_word_files(tmp_path):

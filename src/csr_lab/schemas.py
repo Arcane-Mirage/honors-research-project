@@ -37,7 +37,9 @@ from csr_lab.ids import document_family_id
 #        form_purpose; title_source 'form'
 # 0.8.0: clauses (additive): a chapter may be cut into its clauses (chunking.clause_split);
 #        Requirement.title (the heading words); section_path holds the parent chapters and clauses
-SCHEMA_VERSION = "0.8.0"
+# 0.9.0: image and Excel input removed: InputDocument.transcribed_pages / images / sheets / form_purpose
+#        and LLMCallSummary.images are no longer written (older results still load; the keys are dropped)
+SCHEMA_VERSION = "0.9.0"
 # Gold 0.2.0 plus optional fields, written only when a case uses them (so older gold files are
 # unchanged): GoldReference.applies_to / location, GoldConflict.precedence / prevailing_document_id,
 # CaseGold.chapter_links.
@@ -152,46 +154,8 @@ class PageSpan(_Model):
     end_offset: int = Field(ge=0)
 
 
-class DocumentImage(_Model):
-    """An image of an input document (``ingestion/images.py``), shown to the model with its chapter:
-    a PDF figure with the chapters on its page, a Word figure with the chapter containing its
-    position. Only metadata is stored; the bytes are read from the file when a prompt needs them."""
-
-    image_id: str
-    page_number: int | None = Field(default=None, ge=1, description="PDF: the page it is printed on")
-    offset: int | None = Field(default=None, ge=0, description="Word: where it stands in the text (its '[image]' mark)")
-    sha256: str
-    width: int
-    height: int
-    mime: str
-
-
-class SheetRow(_Model):
-    """Where one spreadsheet row is in the rendered text (``ingestion/xlsx.py``)."""
-
-    row: int = Field(ge=1)
-    start_offset: int = Field(ge=0)
-    end_offset: int = Field(ge=0)
-    continues: bool = Field(default=False, description="an image-only row, or a table row without its key column: part of the row above")
-    chapter: str | None = Field(default=None, description="clause number found in the row's cells ('4.3', '1.5.9')")
-    title: str | None = Field(default=None, description="heading text after that clause number, when it reads as a heading")
-    clauses: list[tuple[int, str, str | None]] = Field(
-        default_factory=list, description="later clause headings inside the row's cells: (offset, clause number, title); each starts a unit"
-    )
-
-
-class SheetSpan(_Model):
-    """One worksheet of an Excel workbook, as rendered into ``InputDocument.text`` (``ingestion/xlsx.py``).
-
-    ``layout``: ``table`` (a header row and records below it), ``text`` (prose, e.g. a handbook
-    chapter) or ``form`` (labels and empty fields)."""
-
-    name: str
-    layout: Literal["table", "text", "form"]
-    header_row: int | None = Field(default=None, description="table: the worksheet row holding the column names")
-    start_offset: int = Field(ge=0)
-    end_offset: int = Field(ge=0)
-    rows: list[SheetRow] = Field(default_factory=list, exclude=True, description="row positions, for cutting units; not stored")
+# Keys that results written while image and Excel input were supported (0.7.0) carry; dropped when read.
+_REMOVED_INPUT_KEYS = ("transcribed_pages", "images", "sheets", "form_purpose")
 
 
 class SourceLocation(_Model):
@@ -261,7 +225,7 @@ class InputDocument(_Model):
     title: str | None = None
     title_source: Literal["explicit", "header", "registry", "running_line", "form"] | None = Field(
         default=None,
-        description="Where the title came from; running_line: a repeated page header/footer; form: the name printed on a blank form, as the model read it.",
+        description="Where the title came from; running_line: a repeated page header/footer. 'form' only in older results (Excel forms).",
     )
     aliases: list[str] = Field(default_factory=list, description="Other names of the document (from documents.yaml).")
     running_lines: list[str] = Field(
@@ -281,27 +245,24 @@ class InputDocument(_Model):
     source_path: str | None = Field(default=None, description="Path of the file relative to the library.")
     revision: str | None = None
     effective_date: str | None = Field(default=None, description="As stated in the header; ISO dates are used to order revisions.")
-    format: Literal["txt", "pdf", "json", "docx", "xlsx"]
+    format: Literal["txt", "pdf", "json", "docx", "xlsx"] = Field(description="'xlsx' only in older results (Excel input was removed)")
     sha256: str
     char_count: int
     pages: list[PageSpan] = Field(default_factory=list)
-    transcribed_pages: list[int] = Field(
-        default_factory=list,
-        description="Pages without a text layer (scans) whose text was transcribed from the page image by a vision model; "
-        "their text is verbatim relative to that transcription, not to the PDF.",
-    )
-    images: list[DocumentImage] = Field(default_factory=list, description="Figures shown to the model with the chapters on their page.")
-    sheets: list[SheetSpan] = Field(default_factory=list, description="Excel: the worksheets, in workbook order, and their layout.")
-    form_purpose: str | None = Field(
-        default=None, description="Excel workbook of blank forms only: what the form is for, as the model read it (ingestion/forms.py)."
-    )
-    file_path: str | None = Field(default=None, exclude=True, description="Absolute path of the loaded file, for reading images; not stored.")
     parse_status: Literal["ok", "partial", "unsupported", "failed"]
     warnings: list[str] = Field(default_factory=list)
     text: str | None = Field(
         default=None,
         description="Extracted text. Verbatim relative to the parser's output; offsets refer to it.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed_keys(cls, data: Any) -> Any:
+        """Older results still load: image and Excel fields are ignored."""
+        if isinstance(data, dict) and any(k in data for k in (*_REMOVED_INPUT_KEYS, "file_path")):
+            data = {k: v for k, v in data.items() if k not in (*_REMOVED_INPUT_KEYS, "file_path")}
+        return data
 
 
 # ---------------------------------------------------------------------------
@@ -652,8 +613,15 @@ class LLMCallSummary(_Model):
     output_chars: int
     latency_seconds: float
     graph_informed: bool = False
-    images: int = Field(default=0, description="Images sent with the prompt.")
     errors: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_image_count(cls, data: Any) -> Any:
+        """Older results recorded how many images a prompt carried; ignored."""
+        if isinstance(data, dict) and "images" in data:
+            data = {k: v for k, v in data.items() if k != "images"}
+        return data
 
 
 class VerificationEvent(_Model):

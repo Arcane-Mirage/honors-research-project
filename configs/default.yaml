@@ -173,20 +173,7 @@ processing:
   pdf_backend: pypdf                 # pypdf | pypdf_layout | pymupdf (optional, AGPL)
   pdf_strip_repeated_lines: true     # remove running headers / page footers (sweeps compare false/true)
   pdf_repeated_line_min_share: 0.5   # share of pages a header/footer line must appear on
-  images:                            # PDF images; need `vision: true` in the LLM profile and `pip install pillow`
-    scanned_pages: skip              # skip | transcribe: a vision model reads pages without a text layer (scans)
-    chapter_figures: false           # show the figures on a chapter's pages to the model with that chapter
-    render_dpi: 150                  # page renders for transcription (with pymupdf; else the scan image itself)
-    max_side: 1600                   # images are scaled down to this many pixels on the longer side
-    min_pixels: 120                  # smaller figures (icons, bullets) are left out
-    repeated_min_share: 0.5          # a figure on this share of pages is page furniture (logos)
-    max_per_call: 4                  # most figures sent with one model call
-    transcription_cache: outputs/cache/transcriptions   # delete to transcribe again
-  spreadsheets:                      # Excel workbooks (ingestion/xlsx.py); units: chunking.sheet_max_chars
-    form_purpose: true               # a workbook of blank forms only: ask the model once what the form is for
-    form_max_chars: 40000            # most characters of a form sent with that question
-    purpose_cache: outputs/cache/form_purposes          # delete to ask again
-  document_registry: true           # read documents.yaml next to the files (identifiers, titles, aliases)
+  document_registry: true          # read documents.yaml next to the files (identifiers, titles, aliases)
   # Other spellings of words in document names, for every document at once (documents.yaml aliases
   # are per document). Names are compared with the aliases replaced, so "Formula Q Konkret" is
   # "Formel Q Konkret". Whole words, case and punctuation ignored. {preferred spelling: [aliases]}
@@ -218,7 +205,7 @@ graph_store:
     folders: []                      # or its folder, e.g. [Legislation, '*/Laws']
 
 input: null          # folder `csr-lab build-graph` reads when none is given; null: the synthetic demo PDFs
-input_formats: [.pdf, .docx, .xlsx, .xlsm]  # the data pool: other files are skipped (they still become nodes when referenced)
+input_formats: [.pdf, .docx]  # the data pool: other files are skipped (they still become nodes when referenced). PDFs need a text layer
 
 output_dir: outputs
 database_path: outputs/experiments.sqlite

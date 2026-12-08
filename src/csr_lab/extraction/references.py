@@ -16,10 +16,8 @@ from typing import TYPE_CHECKING
 from csr_lab.drafts import MentionDraft, RequirementDraft
 from csr_lab.extraction.grounding import SourceIndex, build_evidence, collapse_ws, phrase_pattern
 from csr_lab.extraction.normalization import canonical_input_identifier, normalize_location, parse_identifier
-from csr_lab.ingestion.images import unit_figures
 from csr_lab.prompts import references as reference_prompt
 from csr_lab.prompts.references import ExtractedReference
-from csr_lab.prompts.transcription import with_figures
 from csr_lab.schemas import DocumentType, MentionStatus, ReferenceRelation, ResolutionMethod
 
 if TYPE_CHECKING:
@@ -133,20 +131,14 @@ def extract_references(
 
     def run(batch: list[RequirementDraft]):
         items = [{"requirement_id": f"R{i}", "chapter": r.chapter, "text": r.prompt_text} for i, r in enumerate(batch, start=1)]
-        figures, images = unit_figures(ctx, [(f"R{i}", r) for i, r in enumerate(batch, start=1)])
-        for item in items:
-            if item["requirement_id"] in figures:
-                item["figures"] = figures[item["requirement_id"]]
         system, user = reference_prompt.SPEC.render({"requirements": items})
-        user, version = with_figures(user, reference_prompt.SPEC.fingerprint, bool(images))
         return batch, ctx.llm.call(
             task="reference_extraction",
             stage="extract_references",
             system=system,
             user=user,
             response_model=reference_prompt.ReferenceExtractionResponse,
-            prompt_version=version,
-            images=images,
+            prompt_version=reference_prompt.SPEC.fingerprint,
         )
 
     mentions: list[MentionDraft] = []

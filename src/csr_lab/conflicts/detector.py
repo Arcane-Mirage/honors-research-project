@@ -34,9 +34,7 @@ from csr_lab.drafts import CandidatePair, ConflictDraft, RequirementDraft, order
 from csr_lab.extraction.grounding import SourceIndex, build_evidence, phrase_pattern
 from csr_lab.extraction.normalization import canonical_input_identifier
 from csr_lab.ids import document_family_id
-from csr_lab.ingestion.images import unit_figures
 from csr_lab.prompts import conflicts as conflict_prompt
-from csr_lab.prompts.transcription import with_figures
 from csr_lab.relationships.builder import DocumentIndex, RelationshipGraph, is_pointer
 from csr_lab.relationships.queries import find_applicability_conflicts, find_precedence_conflicts
 from csr_lab.schemas import ConflictType, Evidence, InputDocument, PotentialConflict, ReferenceRelation, RelationshipType
@@ -123,25 +121,15 @@ def analyze_pairs(
                 if context:
                     item["related_context"] = context
             pairs.append(item)
-        # Figures of both chapters of every pair (units of a saved graph have none: their file is not loaded).
-        keyed = [(f"{item['pair_id']}{side}", requirements[req_id]) for item, (_pid, cand) in zip(pairs, batch, strict=True)
-                 for side, req_id in zip("AB", cand.requirement_ids, strict=True)]
-        figures, images = unit_figures(ctx, keyed)
-        for item in pairs:
-            for side in "AB":
-                if labels := figures.get(f"{item['pair_id']}{side}"):
-                    item[f"requirement_{side.lower()}"]["figures"] = labels
         system, user = conflict_prompt.SPEC.render({"pairs": pairs})
-        user, version = with_figures(user, conflict_prompt.SPEC.fingerprint, bool(images))
         result = ctx.llm.call(
             task="conflict_analysis",
             stage=stage,
             system=system,
             user=user,
             response_model=conflict_prompt.ConflictAnalysisResponse,
-            prompt_version=version,
+            prompt_version=conflict_prompt.SPEC.fingerprint,
             graph_informed=graph_informed and context_for is not None,
-            images=images,
         )
         return batch, result
 

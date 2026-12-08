@@ -12,9 +12,7 @@ from csr_lab.config import AppConfig
 from csr_lab.extraction.grounding import SourceIndex
 from csr_lab.extraction.normalization import NameIndex, canonical_input_identifier
 from csr_lab.ids import document_family_id
-from csr_lab.ingestion.forms import read_form_purposes
 from csr_lab.ingestion.loader import DocumentRegistry, expand_inputs, load_bundle, load_registry, processing_load_options
-from csr_lab.ingestion.transcription import make_transcriber
 from csr_lab.llm.interface import CallRecorder, LLMProvider, StructuredLLM
 from csr_lab.llm.provider import create_provider
 from csr_lab.pipelines.base import PipelineContext, StrategySpec
@@ -75,8 +73,6 @@ def run_analysis(
         registry_issuers=registry_issuers(registry, documents),
     )
     warnings: list[str] = []
-    if config.processing.images.chapter_figures and not config.llm.vision and any(d.images for d in documents):
-        warnings.append(f"chapter figures not shown: the model ({config.llm.model}) is not marked `vision: true` in its LLM profile")
     if saved_graph is not None:
         if not spec.options.graph.use_saved:
             warnings.append(f"saved graph not used: strategy {spec.name} has graph.use_saved: false")
@@ -114,20 +110,7 @@ def load_inputs(paths: list[str | Path], config: AppConfig, root: str | Path | N
     ``processing.document_registry`` is on, and that registry."""
     root = root or next((p for p in map(Path, paths) if p.is_dir()), None)  # a folder: the library
     registry = (load_registry(expand_inputs(paths), root) or None) if config.processing.document_registry else None
-    transcriber, why_not = make_transcriber(config)  # scanned pages (processing.images.scanned_pages)
-    try:
-        documents = load_bundle(
-            paths, registry=registry, transcriber=transcriber, transcription_unavailable=why_not, **processing_load_options(config.processing)
-        )
-    finally:
-        if transcriber is not None:
-            transcriber.close()
-    if transcriber is not None and transcriber.recorder.calls:
-        stats = transcriber.recorder.stats(config.llm.pricing.input_usd_per_million_tokens, config.llm.pricing.output_usd_per_million_tokens)
-        note = f"page transcription: {stats.llm_calls} model calls ({stats.llm_failed_calls} failed), about {stats.estimated_tokens:,} tokens"
-        documents = [d.model_copy(update={"warnings": [*d.warnings, note]}) if d.transcribed_pages else d for d in documents]
-    documents = read_form_purposes(documents, config)  # Excel workbooks of blank forms (processing.spreadsheets)
-    return documents, registry
+    return load_bundle(paths, registry=registry, **processing_load_options(config.processing)), registry
 
 
 def registry_names(registry: DocumentRegistry | None, documents: list[InputDocument]) -> NameIndex | None:

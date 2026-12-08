@@ -27,9 +27,6 @@ class RequirementSummary(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     key: str
-    kind: Literal["requirement", "information"] = Field(
-        default="requirement", description="information: the text obliges the supplier to nothing (scope, definitions, history)."
-    )
     summary: str = Field(description="What the text says, in one to three plain sentences.")
     obligations: list[Obligation] = Field(default_factory=list)
 

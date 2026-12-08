@@ -69,7 +69,6 @@ class ReviewedRequirement:
     text: str
     title: str | None = None  # heading words after the chapter or clause number
     section_path: list[str] = field(default_factory=list)  # parent chapters and clauses, outermost first
-    kind: str = "not summarised"
     summary: str = ""
     obligations: list[dict[str, Any]] = field(default_factory=list)  # statement, quoted_text, quote_found
     references: list[dict[str, Any]] = field(default_factory=list)  # document, issuer, relation, locations
@@ -279,7 +278,7 @@ def _summarise(ctx: PipelineContext, order: list[str], drafts: dict[str, Require
                 why = "; ".join(result.errors)[:200] if not result.ok else "the model returned no summary"
                 problems.append(f"{reqs[k].chapter or k}: not summarised ({why})")
                 continue
-            reqs[k].kind, reqs[k].summary = a.kind, " ".join(a.summary.split())
+            reqs[k].summary = " ".join(a.summary.split())
             reqs[k].obligations = [
                 {"statement": " ".join(o.statement.split()), "quoted_text": " ".join(o.quoted_text.split()), "quote_found": _quote_found(reqs[k].text, o.quoted_text)}
                 for o in a.obligations

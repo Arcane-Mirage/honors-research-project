@@ -17,9 +17,8 @@ detection, chapter splitting, grounding) treats it like a PDF's text:
 * **Tables**: one line per row, cells separated by ' | '.
 * **Footnotes and endnotes**: the reference becomes '[n]' and the note's text follows the
   paragraph as a line '[n] ...', so a document a footnote cites stays in its chapter.
-* **Images** in the body become the text '[image]' where they stand; with
-  ``processing.images.chapter_figures`` they are shown to the model with the chapter that
-  contains that text (``images.py``). Word files have no pages, so position decides, not page.
+* **Images** in the body become the text '[image]' where they stand; the images themselves are
+  not read.
 * Left out: deleted text (tracked changes; inserted text is kept), hidden text, field codes
   (the field's displayed result is kept), and the duplicate fallback copy of text boxes.
 * **Headers and footers** become ``InputDocument.running_lines`` (as for PDFs): a 'Document
@@ -35,7 +34,6 @@ binary .doc files are not supported (save them as .docx).
 
 from __future__ import annotations
 
-import bisect
 import posixpath
 import re
 import xml.etree.ElementTree as ET
@@ -224,16 +222,9 @@ class Styles:
 
 
 @dataclass
-class DocxFigure:
-    offset: int  # where its IMAGE_MARK is in the text
-    part: str  # zip member, e.g. 'word/media/image3.png'
-
-
-@dataclass
 class DocxContent:
     text: str
     running_lines: list[str] = field(default_factory=list)
-    figures: list[DocxFigure] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -265,7 +256,6 @@ class _Reader:
         self.notes = {kind: self._notes(f"word/{kind}s.xml", kind) for kind in ("footnote", "endnote")}
         self.lines: list[str] = []
         self.length = 0  # characters so far, including line breaks
-        self.figures: list[DocxFigure] = []
         self.note_count = 0
         self.external_images = 0
         self.page_starts: list[int] = [0]  # index of the first line of each page (section or page break)
@@ -276,7 +266,7 @@ class _Reader:
             return {}
         out = {}
         for note in root.findall(_w(kind)):
-            text = " ".join(" ".join(self._runs(p, figures=False).split()) for p in note.iter(_w("p")))
+            text = " ".join(" ".join(self._runs(p, images=False).split()) for p in note.iter(_w("p")))
             out[_val(note, "id") or ""] = text.strip()
         return out
 
@@ -289,9 +279,9 @@ class _Reader:
 
     # -- runs ---------------------------------------------------------------
 
-    def _runs(self, el: ET.Element, *, figures: bool = True, out: list | None = None, pending: list | None = None) -> str:
-        """The text of a paragraph (or note). Figures found are put in ``out`` as (position in
-        the returned text, zip member); footnote texts in ``pending``."""
+    def _runs(self, el: ET.Element, *, images: bool = True, pending: list | None = None) -> str:
+        """The text of a paragraph (or note), with '[image]' for each embedded image (``images``);
+        footnote texts go in ``pending``."""
         parts: list[str] = []
 
         def walk(node: ET.Element) -> None:
@@ -316,14 +306,12 @@ class _Reader:
                 parts.append(f"[{self.note_count}]")
                 if text := self.notes[kind].get(_val(node, "id") or ""):
                     pending.append(f"[{self.note_count}] {text}")
-            elif figures and tag in (f"{{{A}}}blip", f"{{{V}}}imagedata"):
+            elif images and tag in (f"{{{A}}}blip", f"{{{V}}}imagedata"):
                 rid = node.get(f"{{{R}}}embed") or node.get(f"{{{R}}}id") or node.get(f"{{{R}}}link")
-                kind, member, external = self.rels.get(rid or "", ("", "", True))
+                kind, _member, external = self.rels.get(rid or "", ("", "", True))
                 if external or kind != "image":
                     self.external_images += 1
                     return
-                if out is not None:
-                    out.append((len("".join(parts)), member))
                 parts.append(IMAGE_MARK)
             for child in node:
                 walk(child)
@@ -346,59 +334,50 @@ class _Reader:
         label, suffix = self.numbering.label(num_id, ilvl)
         return f"{label}{'' if suffix == 'nothing' else ' '}" if label else ""
 
-    def paragraph(self, p: ET.Element) -> tuple[str, list, list[str]]:
-        """(line, figures as (position in the line, member), footnote lines)."""
+    def paragraph(self, p: ET.Element) -> tuple[str, list[str]]:
+        """(line, footnote lines)."""
         style = _val(p.find(f"{_w('pPr')}/{_w('pStyle')}"))
-        figures: list = []
         pending: list[str] = []
-        text = self._runs(p, out=figures, pending=pending)
+        text = self._runs(p, pending=pending)
         prefix = self._number(p, style)
         if _TOC_STYLE_RE.match(self.styles.name(style)):
             text = _TOC_PAGE_RE.sub(r" ........ \1", text.rstrip())  # a contents entry, as a PDF prints it
         text = text.replace("\t", " ")
-        return prefix + text, [(pos + len(prefix), m) for pos, m in figures], pending
+        return prefix + text, pending
 
     def _add_paragraph(self, p: ET.Element) -> None:
-        line, figures, pending = self.paragraph(p)
-        pieces = line.split("\n")
-        start = self.length
-        for piece in pieces:
+        line, pending = self.paragraph(p)
+        for piece in line.split("\n"):
             self._emit(piece)
-        for pos, member in figures:  # a position in 'line' is the same in the joined pieces
-            self.figures.append(DocxFigure(offset=start + pos, part=member))
         for note in pending:
             self._emit(note)
 
-    def _cell_text(self, tc: ET.Element, figures: list[str]) -> str:
+    def _cell_text(self, tc: ET.Element) -> str:
         texts: list[str] = []
         for child in self._blocks(tc):
             if child.tag == _w("p"):
-                line, figs, pending = self.paragraph(child)
-                figures += [m for _pos, m in figs]
+                line, pending = self.paragraph(child)
                 texts.append(" ".join([line.replace("\n", " "), *pending]).strip())
             else:  # a nested table
-                texts += [self._row_text(row, figures) for row in child.findall(_w("tr"))]
+                texts += [self._row_text(row) for row in child.findall(_w("tr"))]
         return " ".join(t for t in texts if t)
 
-    def _row_text(self, tr: ET.Element, figures: list[str]) -> str:
+    def _row_text(self, tr: ET.Element) -> str:
         cells: list[str] = []
         for tc in tr.findall(_w("tc")):
             merge = tc.find(f"{_w('tcPr')}/{_w('vMerge')}")
             if merge is not None and _val(merge) != "restart":
                 cells.append("")  # a merged cell continued from the row above
                 continue
-            cells.append(self._cell_text(tc, figures))
+            cells.append(self._cell_text(tc))
         return " | ".join(cells)
 
     def _add_table(self, tbl: ET.Element) -> None:
-        """One line per row; a figure in a row is placed at the row's start (the row is in one chapter)."""
+        """One line per row."""
         for tr in tbl.findall(_w("tr")):
-            figures: list[str] = []
-            line = self._row_text(tr, figures)
-            if not line.strip(" |"):
-                continue
-            start = self._emit(line)
-            self.figures += [DocxFigure(offset=start, part=m) for m in figures]
+            line = self._row_text(tr)
+            if line.strip(" |"):
+                self._emit(line)
 
     def _blocks(self, container: ET.Element):
         """Paragraphs and tables of a body or cell, also inside content controls."""
@@ -441,16 +420,16 @@ class _Reader:
             if root is None:
                 continue
             for p in root.iter(_w("p")):
-                text = " ".join(self._runs(p, figures=False).split())
+                text = " ".join(self._runs(p, images=False).split())
                 if text and text not in lines:
                     lines.append(text)
         return lines
 
 
-def _strip_page_lines(lines: list[str], page_starts: list[int], figures: list[DocxFigure], min_share: float):
+def _strip_page_lines(lines: list[str], page_starts: list[int], min_share: float) -> tuple[list[str], list[str]]:
     """Lines repeated at the top or bottom of many pages (a page header, 'Page 3/15', a 'Copy' stamp
     of a converted scan) are removed, as ``loader.strip_running_lines`` does for PDFs. Returns the
-    kept lines, the figures with their offsets moved, and the removed lines as first printed."""
+    kept lines and the removed lines as first printed."""
     from csr_lab.ingestion.loader import _EDGE_LINES, _line_key
 
     bounds = [*page_starts, len(lines)]
@@ -472,29 +451,14 @@ def _strip_page_lines(lines: list[str], page_starts: list[int], figures: list[Do
     repeated = {k for k, n in counts.items() if k and n >= needed and n >= 0.9 * everywhere[k]}
     drop = {i for edge in edges for i in edge if _line_key(lines[i]) in repeated and " | " not in lines[i]}
     if not drop:
-        return lines, figures, []
-    starts, pos = [], 0
-    for line in lines:
-        starts.append(pos)
-        pos += len(line) + 1
-    new_start, kept, pos = {}, [], 0
-    for i, line in enumerate(lines):
-        if i in drop:
-            continue
-        new_start[i] = pos
-        kept.append(line)
-        pos += len(line) + 1
-    moved = []
-    for f in figures:
-        i = bisect.bisect_right(starts, f.offset) - 1
-        if i in new_start:
-            moved.append(DocxFigure(offset=new_start[i] + f.offset - starts[i], part=f.part))
+        return lines, []
+    kept = [line for i, line in enumerate(lines) if i not in drop]
     removed: dict[str, str] = {}  # pattern -> the line as first printed ('Page 1/15' for 'page /')
     for i in sorted(drop):
         text = " ".join(lines[i].split())
         if text and not text.isdigit():
             removed.setdefault(_line_key(text), text)
-    return kept, moved, list(removed.values())
+    return kept, list(removed.values())
 
 
 def read_docx(path, strip_repeated: bool = False, repeated_min_share: float = 0.5) -> DocxContent:
@@ -506,22 +470,13 @@ def read_docx(path, strip_repeated: bool = False, repeated_min_share: float = 0.
         warnings = []
         if reader.external_images:
             warnings.append(f"{reader.external_images} linked (not embedded) images were left out")
-        lines, figures, removed = reader.lines, reader.figures, []
+        lines, removed = reader.lines, []
         if strip_repeated and len(reader.page_starts) >= 3:
-            lines, figures, removed = _strip_page_lines(lines, reader.page_starts, figures, repeated_min_share)
+            lines, removed = _strip_page_lines(lines, reader.page_starts, repeated_min_share)
             if removed:
                 warnings.append(f"{len(removed)} lines repeated at the top or bottom of the {len(reader.page_starts)} pages were removed as page furniture")
-        text = "\n".join(lines).rstrip("\n")
         return DocxContent(
-            text=text,
+            text="\n".join(lines).rstrip("\n"),
             running_lines=[*reader.running_lines(), *(r for r in removed if r)],
-            figures=[f for f in figures if f.offset < len(text)],
             warnings=warnings,
         )
-
-
-def media_bytes(path, members: list[str] | None = None) -> dict[str, bytes]:
-    """Zip members (images) of a .docx or .xlsx by name; by default every file in its media folder."""
-    with zipfile.ZipFile(path) as zf:
-        names = members if members is not None else [n for n in zf.namelist() if n.startswith(("word/media/", "xl/media/"))]
-        return {n: zf.read(n) for n in names if n in zf.namelist()}

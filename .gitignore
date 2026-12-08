@@ -239,3 +239,7 @@ docs/
 # Personal settings and notes
 *.local.yaml
 *.local.md
+
+# Results viewer (python -m csr_lab.viewer): local only for now
+src/csr_lab/viewer/
+tests/test_viewer.py

@@ -21,7 +21,7 @@ its heading words, ``section_path`` its parent chapters and clauses ('4 ...', '4
 The chapter keeps the text before its first clause; without any, it becomes a ``heading`` segment.
 
 Only chapters with a line that starts with a clause number ('4.1', 'A.2') are sent
-(``clause_split_numbered_only``). Excel workbooks are not cut (their rows are already units).
+(``clause_split_numbered_only``).
 """
 
 from __future__ import annotations
@@ -239,7 +239,7 @@ def split_clauses(llm: StructuredLLM, documents: list[InputDocument], segments: 
     jobs: list[tuple[int, Segment, str]] = []
     for i, seg in enumerate(segments):
         doc = docs.get(seg.document_id)
-        if doc is None or doc.sheets or not worth_asking(seg, settings):
+        if doc is None or not worth_asking(seg, settings):
             continue
         if (doc.text or "")[seg.start_offset : seg.end_offset] != seg.text:
             continue  # offsets are not real: the cut could not be placed

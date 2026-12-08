@@ -29,7 +29,6 @@ from typing import Any, Generic, Literal, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from csr_lab.config import LLMSettings
-from csr_lab.ingestion.images import PromptImage
 from csr_lab.schemas import LLMCallSummary, OperationalStats, StageCost
 
 CHARS_PER_TOKEN = 4  # rough English average, used only when the server reports no token counts
@@ -48,7 +47,7 @@ class StructuredOutputUnsupported(LLMProviderError):
 
 
 def message_text(message: dict[str, Any]) -> str:
-    """The text of a chat message whose content is a string or a list of parts (text and images)."""
+    """The text of a chat message whose content is a string or an OpenAI-style list of parts."""
     content = message.get("content")
     if isinstance(content, str):
         return content
@@ -57,7 +56,7 @@ def message_text(message: dict[str, Any]) -> str:
 
 @dataclass
 class GenerationRequest:
-    messages: list[dict[str, Any]]  # content: a string, or OpenAI-style parts (text, image_url)
+    messages: list[dict[str, Any]]
     task: str
     schema_name: str
     json_schema: dict[str, Any] | None
@@ -238,20 +237,12 @@ class StructuredLLM:
     def mode(self) -> OutputMode:
         return self._mode
 
-    def _messages(
-        self, system: str, user: str, response_model: type[BaseModel], mode: OutputMode, images: list[PromptImage] | None = None
-    ) -> list[dict[str, Any]]:
+    def _messages(self, system: str, user: str, response_model: type[BaseModel], mode: OutputMode) -> list[dict[str, Any]]:
         if mode == "json_schema":
             system = f"{system}\n\nRespond with JSON only."
         else:
             system = f"{system}\n\n{schema_instructions(response_model)}"
-        if not images:
-            return [{"role": "system", "content": system}, {"role": "user", "content": user}]
-        parts: list[dict[str, Any]] = [{"type": "text", "text": user}]
-        for image in images:
-            parts.append({"type": "text", "text": image.caption})
-            parts.append({"type": "image_url", "image_url": {"url": image.data_url}})
-        return [{"role": "system", "content": system}, {"role": "user", "content": parts}]
+        return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
     def call(
         self,
@@ -263,12 +254,8 @@ class StructuredLLM:
         response_model: type[T],
         prompt_version: str,
         graph_informed: bool = False,
-        images: list[PromptImage] | None = None,
     ) -> StructuredResult[T]:
-        """``images`` are sent after the user text, each after its caption; the model must accept
-        images (``llm.vision``), which callers check (``ingestion/images.figures_enabled``)."""
         call_id = self.recorder.next_id()
-        images = list(images or [])
         mode = self._mode
         limit = self.settings.max_run_tokens
         if limit is not None and (used := self.recorder.tokens_used()) >= limit:
@@ -283,7 +270,7 @@ class StructuredLLM:
             return StructuredResult(ok=False, value=None, call_id=call_id, errors=[message])
         if self.extra_system and task in self.extra_system_tasks:
             system = f"{system}\n\n{self.extra_system}"
-        messages = self._messages(system, user, response_model, mode, images)
+        messages = self._messages(system, user, response_model, mode)
         schema = response_model.model_json_schema()
         errors: list[str] = []
         attempts = 0
@@ -306,7 +293,7 @@ class StructuredLLM:
                 max_output_tokens=self.settings.max_output_tokens,
                 seed=self.seed if self.settings.send_seed else None,
             )
-            input_chars += sum(len(message_text(m)) for m in messages)  # images: counted by the server's token report
+            input_chars += sum(len(message_text(m)) for m in messages)
             try:
                 response = self.provider.generate(request)
             except StructuredOutputUnsupported as exc:
@@ -315,7 +302,7 @@ class StructuredLLM:
                         self._mode = "prompt"
                     mode = "prompt"
                     self.recorder.warn(f"server rejected response_format; switched to prompt mode ({exc})")
-                    messages = self._messages(system, user, response_model, mode, images)
+                    messages = self._messages(system, user, response_model, mode)
                     errors.append(f"structured output unsupported: {str(exc)[:200]}")
                     continue
                 errors.append(f"provider error: {exc}")
@@ -362,7 +349,6 @@ class StructuredLLM:
                 output_chars=output_chars,
                 latency_seconds=round(time.perf_counter() - started, 4),
                 graph_informed=graph_informed,
-                images=len(images),
                 errors=errors,
             )
         )

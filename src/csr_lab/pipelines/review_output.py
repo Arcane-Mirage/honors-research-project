@@ -131,7 +131,7 @@ def review_markdown(r: Review) -> str:
         if q is None:
             lines += [f"{marks} {name}", ""]
             continue
-        lines.append(f"{marks} {name or q.unit_id}" + (f" (p. {q.pages})" if q.pages else "") + (" – information only" if q.kind == "information" else ""))
+        lines.append(f"{marks} {name or q.unit_id}" + (f" (p. {q.pages})" if q.pages else ""))
         lines.append("")
         lines.append(q.summary or "**Not summarised.**")
         if q.obligations:
