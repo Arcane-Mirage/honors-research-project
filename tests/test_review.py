@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-import csv
+import json
 
 import pytest
 from helpers import DELTA_DOC, ScriptedProvider, build_library, write_pdf
@@ -14,7 +14,7 @@ from csr_lab.cli import main
 from csr_lab.config import CustomerSpec
 from csr_lab.pipelines.graph_build import build_graph
 from csr_lab.pipelines.review import find_document, review_document
-from csr_lab.pipelines.review_output import review_markdown, write_review
+from csr_lab.pipelines.review_output import outline, review_markdown, write_review
 from csr_lab.relationships.store import GraphStore
 
 
@@ -33,10 +33,17 @@ def test_review_reads_the_graph_and_never_changes_it(graph, config, tmp_path):
     records = next(q for q in r.requirements if "three years" in q.text)
     assert records.obligations[0]["quote_found"] and any("HVG-BASE-100" in x for x in records.linked_chapters)
     paths = write_review(r, tmp_path / "rev")
-    assert [p.name for p in paths] == ["review.md", "requirements.csv", "conflicts.csv", "review.json"]
-    rows = list(csv.DictReader((tmp_path / "rev" / "requirements.csv").open(encoding="utf-8-sig")))
-    assert len(rows) == 3 and rows[1]["requirement_text"].strip()
-    assert "Offline mock model" in review_markdown(r)
+    assert [p.name for p in paths] == ["review.md", "conflicts.csv", "review.json"]
+    assert not (tmp_path / "rev" / "requirements.csv").exists()
+    # The JSON keeps each requirement's parents; chapter '1 Records' has no text of its own.
+    saved = json.loads((tmp_path / "rev" / "review.json").read_text(encoding="utf-8"))
+    one_one = next(q for q in saved["requirements"] if q["chapter"] == "1.1")
+    assert one_one["section_path"] == ["1 Records"] and one_one["text"].strip()
+    # The Markdown is an outline: the heading-only chapter appears once, above its clause.
+    rows = [(x.level, x.chapter, x.requirement is None) for x in outline(r.requirements)]
+    assert rows == [(1, "0", False), (1, "1", True), (2, "1.1", False), (1, "2", False)]
+    md = review_markdown(r)
+    assert "Offline mock model" in md and md.index("### 1 Records") < md.index("#### 1.1")
 
 
 def test_review_finds_conflicts_with_a_document_in_another_folder_and_keeps_all_of_them(graph, config):

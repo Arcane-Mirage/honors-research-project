@@ -31,6 +31,8 @@ from csr_lab.llm import mock_rules as rules
 from csr_lab.llm.interface import GenerationRequest, GenerationResponse, LLMProvider, message_text
 from csr_lab.prompts import parse_input_payload
 
+_MOCK_CLAUSE_RE = re.compile(r"^(?P<label>\d{1,3}(?:\.\d{1,3})+)\.?\s+(?P<rest>\S.*)$")
+
 
 class MockProvider(LLMProvider):
     is_mock = True
@@ -66,6 +68,7 @@ class MockProvider(LLMProvider):
             "reference_verification": self._verify,
             "conflict_analysis": self._conflicts,
             "semantic_chunking": self._semantic_chunks,
+            "clause_splitting": self._clause_headings,
             "reference_merging": self._merge_labels,
             "reference_alias_check": self._alias_check,
             "issuer_classification": self._issuers,
@@ -162,6 +165,19 @@ class MockProvider(LLMProvider):
         return {"results": results, "potential_conflicts": conflicts}
 
     # -- semantic chunking ---------------------------------------------------
+
+    def _clause_headings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Lines whose number is below the chapter's ('4.4.1.4 ...' in 4.4.1) and read as a heading
+        (short, no full stop), copied as printed. A chapter without a number has no clauses here."""
+        chapter = (payload.get("chapter") or "").strip()
+        if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3})*", chapter):
+            return {"headings": []}
+        out = []
+        for line in payload["text"].split("\n"):
+            m = _MOCK_CLAUSE_RE.match(line.strip())
+            if m and m["label"].startswith(chapter + ".") and len(m["rest"].split()) <= 14 and not m["rest"].rstrip().endswith("."):
+                out.append(line.strip())
+        return {"headings": out}
 
     def _semantic_chunks(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Group paragraphs into ~target-size chunks, starting new chunks at top-level headings.

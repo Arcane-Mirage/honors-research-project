@@ -82,8 +82,19 @@ and treats each chapter as **one requirement**. Its ID is document + chapter, e.
 - A contents entry worded differently in the body ('0 General provisions' / '0 General
   Regulations') is found by its number alone, or by its title under another number (a numbering
   typo in the contents); each such match is noted in the result's warnings.
+- **Clauses** ([ingestion/clauses.py](src/csr_lab/ingestion/clauses.py), `clause_split`, on by
+  default): contents pages often stop at `4.4.1`, so `4.4.1.1` ... `4.4.1.5` would stay in one
+  unit. Each chapter with clause numbers in it is sent to the model, which returns only the heading
+  lines (`"4.4.1.4 Analysis parts with export or transport restrictions"`); the chapter is cut at
+  those lines locally, so every clause is its own verbatim requirement (`REQ-CVS10-REV-2024-08-4.4.1.4`)
+  and the model never rewrites the text. List items and customer labels (`MAN:`) are not cut at.
+  A failed call keeps the chapter whole. CVS10 + Formel Q Konkret: 9 calls, about 13k tokens.
 - Knobs (`options.chunking.*`): `chapter_use_toc`, `chapter_toc_fallback`, `chapter_max_depth`
-  (0 = every level; 2 keeps `4.4.1` inside `4.4`), `chapter_include_front_matter`.
+  (0 = every level; 2 keeps `4.4.1` inside `4.4`), `chapter_include_front_matter`, `clause_split`,
+  `clause_split_numbered_only`, `clause_split_max_chars`.
+- `csr-lab review` writes `review.md` as an outline, like folders (each parent chapter once above
+  its clauses), `review.json` with every requirement's `title` and `section_path` (its parent
+  chapters), and `conflicts.csv`. There is no requirements CSV.
 - Informational chapters (scope, terms) are units too, so requirement precision against the
   synthetic gold is below 1 by design; `units.*` metrics score references independently of that.
 

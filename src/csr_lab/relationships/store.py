@@ -128,6 +128,8 @@ class SavedUnit:
     start_offset: int | None = None  # in its document's extracted text
     referenced: set[str] = field(default_factory=set)  # document nodes it references (and their families)
     issuer: str | None = None  # its document's issuer (or the document family's)
+    title: str | None = None  # heading words after the chapter or clause number
+    section_path: list[str] = field(default_factory=list)  # parent chapters and clauses ('4 ...', '4.4.1 ...')
 
 
 class StoreChangeReport(BaseModel):
@@ -253,9 +255,10 @@ class GraphStore(BaseModel):
                 if doc_id is None or family(doc_id) in exclude or n.attributes.get("revision_status") == "superseded":
                     continue
                 kind, text, chapter = "chapter", n.attributes.get("requirement_text"), n.attributes.get("chapter")
+                title, path = n.attributes.get("title"), list(n.attributes.get("section_path") or [])
                 units = [(k, None, n.attributes.get("start_offset"))]
             elif n.node_type == "document" and n.attributes.get("passages") and family(k) not in exclude:
-                doc_id, kind, chapter = k, "passage", None
+                doc_id, kind, chapter, title, path = k, "passage", None, None, []
                 units = [(p["passage_id"], p.get("text"), p.get("start_offset")) for p in n.attributes["passages"]]
                 text = None
             else:
@@ -280,6 +283,8 @@ class GraphStore(BaseModel):
                     start_offset=start,
                     referenced=refs.get(unit_id, set()),
                     issuer=issuer,
+                    title=title,
+                    section_path=path,
                 )
         return out
 
@@ -723,7 +728,7 @@ def _merge_attributes(existing: dict[str, Any], new: dict[str, Any]) -> None:
             existing["names"] = list(dict.fromkeys([*existing.get("names", []), *(value or [])]))
         elif key in _OR_ATTRIBUTES:
             existing[key] = bool(existing.get(key)) or bool(value)
-        elif key in ("requirement_text", "start_offset", "page_start", "page_end", "chapter", "passages", "has_chapters", "category", "source_path", "sha256", "form_purpose"):
+        elif key in ("requirement_text", "start_offset", "page_start", "page_end", "chapter", "title", "section_path", "passages", "has_chapters", "category", "source_path", "sha256", "form_purpose"):
             existing[key] = value  # a unit's own data: latest reading wins
         elif existing.get(key) in (None, "", "unknown", []):
             existing[key] = value

@@ -35,7 +35,9 @@ from csr_lab.ids import document_family_id
 #        top-level `issuers` (groups, references between groups, how each document was classified)
 # 0.7.0: Word and Excel input (additive): input format docx/xlsx, transcribed_pages, images, sheets,
 #        form_purpose; title_source 'form'
-SCHEMA_VERSION = "0.7.0"
+# 0.8.0: clauses (additive): a chapter may be cut into its clauses (chunking.clause_split);
+#        Requirement.title (the heading words); section_path holds the parent chapters and clauses
+SCHEMA_VERSION = "0.8.0"
 # Gold 0.2.0 plus optional fields, written only when a case uses them (so older gold files are
 # unchanged): GoldReference.applies_to / location, GoldConflict.precedence / prevailing_document_id,
 # CaseGold.chapter_links.
@@ -356,6 +358,7 @@ class Requirement(_Model):
     requirement_id: str
     source_document_id: str
     chapter: str | None
+    title: str | None = Field(default=None, description="The heading words after the chapter or clause number")
     requirement_text: str = Field(min_length=1)
     source_location: SourceLocation
     referenced_document_ids: list[str] = Field(default_factory=list)

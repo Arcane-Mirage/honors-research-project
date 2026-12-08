@@ -96,7 +96,10 @@ def test_every_strategy_uses_one_requirement_per_chapter(tmp_path, config):
     for strategy in ("single_pass", "staged", "graph_assisted"):
         result = run_analysis(docs, strategy=strategy, config=config)
         by_chapter = {r.chapter: r for r in result.requirements}
-        assert len(by_chapter) == len(result.requirements) == 6, strategy
+        # Six chapters from the contents, and clause 1.2.1 (not in the contents) cut out of 1.2.
+        assert len(by_chapter) == len(result.requirements) == 7, strategy
+        assert by_chapter["1.2.1"].title == "Sampling elements" and by_chapter["1.2.1"].source_location.section_path == ["1 General", "1.2 Part approval"]
+        assert by_chapter["1.2"].requirement_text == "Samples shall be delivered free of charge."
         assert by_chapter["1.1"].requirement_id == "REQ-XS10-REV-2024-08-1.1"
         assert by_chapter["1.1"].source_location.match == "exact"
         refs = {d.canonical_identifier for d in result.referenced_documents if d.document_id in by_chapter["1.1"].referenced_document_ids}

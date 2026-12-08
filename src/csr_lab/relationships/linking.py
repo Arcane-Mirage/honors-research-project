@@ -48,7 +48,8 @@ def complete_structure(store: GraphStore) -> None:
         if node is None or node.attributes.get("revision_status") == "superseded":
             continue
         chapter = node.attributes.get("chapter")
-        target = families.get(bases.get(doc_id, ""), {}).get(chapter or "")
+        # A clause the base has no unit for aligns with the base chapter containing it.
+        target = chapter_target(chapter, families.get(bases.get(doc_id, ""), {})) if chapter else None
         if target is not None:
             kind = RelationshipType.INHERITS_FROM if is_pointer(node.attributes.get("requirement_text") or "") else RelationshipType.AMENDS
             add(req_id, kind, target, [], origin="document_structure", chapter=chapter)

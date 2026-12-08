@@ -11,6 +11,7 @@ Runtime decisions use conditional edges:
   targeted re-extraction -> verification again (bounded, no infinite loop).
 
     prepare_input [-> llm_chunk]                            (chunking.method == llm)
+                  [-> split_clauses]                        (chunking.method == chapter and clause_split)
       -> units_as_requirements                               (one requirement per chapter / chunk)
       -> extract_references
       [-> verify_references <-> targeted_reextraction]      (verification.enabled)
@@ -46,6 +47,10 @@ def build_staged_workflow(options: PipelineOptions):
         g.add_node("llm_chunk", nodes.llm_chunk)
         g.add_conditional_edges("prepare_input", nodes.route_after_prepare, {"ok": "llm_chunk", "fatal": "finalize"})
         g.add_conditional_edges("llm_chunk", nodes.route_after_prepare, {"ok": unit_node, "fatal": "finalize"})
+    elif nodes.clause_split_enabled(options):
+        g.add_node("split_clauses", nodes.split_clauses_node)
+        g.add_conditional_edges("prepare_input", nodes.route_after_prepare, {"ok": "split_clauses", "fatal": "finalize"})
+        g.add_edge("split_clauses", unit_node)
     else:
         g.add_conditional_edges("prepare_input", nodes.route_after_prepare, {"ok": unit_node, "fatal": "finalize"})
     g.add_edge(unit_node, "extract_references")

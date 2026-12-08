@@ -1,22 +1,84 @@
 """src/csr_lab/pipelines/review_output.py
 
-Files of a review (``pipelines/review.py``): Markdown to read, CSV for a spreadsheet, JSON with everything.
+Files of a review (``pipelines/review.py``): Markdown to read, JSON with everything, and the
+potential conflicts as CSV. (A requirements CSV was dropped 2026-12-08: with clauses it was unreadable.)
+
+In the Markdown, requirements are an outline, like folders (``outline``): in document order, each
+parent chapter once above its clauses ('4' > '4.4' > '4.4.1' > '4.4.1.4'), as a heading when it has
+no text of its own. In the JSON every requirement carries ``title`` and ``section_path`` (its parents).
 """
 
 from __future__ import annotations
 
 import csv
 import json
+import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from csr_lab.pipelines.review import Review
+from csr_lab.pipelines.review import Review, ReviewedRequirement
 
 
 def _cell(value: Any) -> str:
     """A spreadsheet cell: text that starts like a formula is shown as text."""
     text = str(value)
     return f"'{text}" if text[:1] in ("=", "+", "-", "@") else text
+
+
+# The number at the start of a section-path entry: '4.4.1 Complaint management' -> '4.4.1'.
+_ENTRY_LABEL_RE = re.compile(r"^(?P<label>(?:[A-Z]{2,6} )?\d{1,3}(?:\.\d{1,3})*|[A-Z](?:\.\d{1,3})+)\.?(?:\s+(?P<title>\S.*))?$")
+
+
+@dataclass
+class OutlineRow:
+    """One row of the outline: a requirement, or a parent chapter that has no text of its own."""
+
+    level: int  # 1 = top-level chapter
+    path: list[str]  # chapter numbers from the top down, ending with this row's own
+    section: str  # the top-level chapter this row belongs to
+    chapter: str
+    heading: str
+    requirement: ReviewedRequirement | None = None  # None: a heading row
+
+
+def _split_entry(entry: str) -> tuple[str, str]:
+    """('4.4.1', 'Complaint management') for '4.4.1 Complaint management'; (entry, '') without a number."""
+    m = _ENTRY_LABEL_RE.match(entry.strip())
+    return (m["label"], m["title"] or "") if m else (entry.strip(), "")
+
+
+def _parents(q: ReviewedRequirement) -> list[str]:
+    """Parent entries of a requirement: its stored section path, else the numbers above its own
+    ('4.4.1.4' -> '4', '4.4', '4.4.1'; graphs built before clause splitting have no path)."""
+    if q.section_path:
+        return q.section_path
+    label = q.chapter or ""
+    if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3})+", label):
+        return []
+    parts = label.split(".")
+    return [".".join(parts[:n]) for n in range(1, len(parts))]
+
+
+def outline(requirements: list[ReviewedRequirement]) -> list[OutlineRow]:
+    """Requirements in document order, grouped like folders: every parent chapter appears once,
+    above its clauses, as a heading row when it has no text of its own."""
+    rows: list[OutlineRow] = []
+    shown: set[str] = set()
+    for q in requirements:
+        if q.chapter is None:  # a passage of a document without chapters
+            rows.append(OutlineRow(1, [], "", "", "", q))
+            continue
+        entries = [_split_entry(e) for e in _parents(q)]
+        labels = [label for label, _ in entries]
+        section = " ".join(filter(None, entries[0])) if entries else " ".join(filter(None, (q.chapter, q.title if q.title != q.chapter else None)))
+        for depth, (label, title) in enumerate(entries):
+            if label not in shown:
+                shown.add(label)
+                rows.append(OutlineRow(depth + 1, labels[: depth + 1], section, label, title))
+        shown.add(q.chapter)
+        rows.append(OutlineRow(len(entries) + 1, [*labels, q.chapter], section, q.chapter, q.title if q.title and q.title != q.chapter else "", q))
+    return rows
 
 
 def _ref_text(x: dict[str, Any]) -> str:
@@ -62,8 +124,14 @@ def review_markdown(r: Review) -> str:
                     lines.append(f"- Implied by issuer tier, not stated: {'; '.join(c['issuer_tier_basis'])}")
                 lines.append("")
     lines += ["", f"## Requirements ({len(r.requirements)})", ""]
-    for q in r.requirements:
-        lines.append(f"### {q.chapter or q.unit_id}" + (f" (p. {q.pages})" if q.pages else "") + (" – information only" if q.kind == "information" else ""))
+    for row in outline(r.requirements):
+        q = row.requirement
+        marks = "#" * min(6, 2 + row.level)
+        name = " ".join(filter(None, (row.chapter, row.heading)))
+        if q is None:
+            lines += [f"{marks} {name}", ""]
+            continue
+        lines.append(f"{marks} {name or q.unit_id}" + (f" (p. {q.pages})" if q.pages else "") + (" – information only" if q.kind == "information" else ""))
         lines.append("")
         lines.append(q.summary or "**Not summarised.**")
         if q.obligations:
@@ -87,22 +155,11 @@ def review_markdown(r: Review) -> str:
 
 def write_review(r: Review, out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    md, js, rq, cf = (out_dir / n for n in ("review.md", "review.json", "requirements.csv", "conflicts.csv"))
+    md, js, cf = (out_dir / n for n in ("review.md", "review.json", "conflicts.csv"))
     md.write_text(review_markdown(r), encoding="utf-8")
     data = {"info": r.info, "identifier": r.identifier, "title": r.title, "revision": r.revision, "requirements": [q.__dict__ for q in r.requirements], "conflicts": r.conflicts}
     js.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    with rq.open("w", newline="", encoding="utf-8-sig") as fh:  # -sig: Excel recognises UTF-8
-        w = csv.writer(fh)
-        w.writerow(["chapter", "pages", "kind", "summary", "obligations", "quotes_not_found", "documents_referred_to", "linked_chapters", "customer_paragraphs", "left_out_non_customers", "potential_conflicts", "requirement_text"])
-        for q in r.requirements:
-            w.writerow(
-                [
-                    _cell(q.chapter or q.unit_id), _cell(q.pages), q.kind, _cell(q.summary), _cell("\n".join(f"{n}. {o['statement']}" for n, o in enumerate(q.obligations, 1))),
-                    sum(1 for o in q.obligations if not o["quote_found"]), _cell("; ".join(map(_ref_text, q.references))), _cell("; ".join(q.linked_chapters)),
-                    ", ".join(q.customers), ", ".join(q.hidden), ", ".join(q.conflict_ids), _cell(q.text),
-                ]
-            )
-    with cf.open("w", newline="", encoding="utf-8-sig") as fh:
+    with cf.open("w", newline="", encoding="utf-8-sig") as fh:  # -sig: Excel recognises UTF-8
         w = csv.writer(fh)
         w.writerow(["id", "second_check", "document_a", "chapter_a", "quote_a", "document_b", "chapter_b", "quote_b", "type", "description", "second_check_reason", "stated_precedence", "implied_by_issuer_tier", "review_status"])
         for c in r.conflicts:
@@ -111,4 +168,4 @@ def write_review(r: Review, out_dir: Path) -> list[Path]:
                 [c["id"], c["second_check"], a["document"], _cell(a["chapter"] or ""), _cell(" | ".join(a["quotes"])), b["document"], _cell(b["chapter"] or ""), _cell(" | ".join(b["quotes"])),
                  c["type"], _cell(c["description"]), _cell(c["second_check_reason"]), c["stated_precedence"], c["implied_by_issuer_tier"], c["review_status"]]
             )
-    return [md, rq, cf, js]
+    return [md, cf, js]

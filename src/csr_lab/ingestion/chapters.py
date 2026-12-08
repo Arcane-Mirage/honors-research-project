@@ -310,6 +310,8 @@ def split_chapters(doc: InputDocument, settings: ChunkingSettings) -> tuple[list
         extra: list[str] = []
         if toc_span is not None and s.body_start <= toc_span[0] < end:
             end = toc_span[0]  # the contents pages are never part of a chapter
+        if not s.label:
+            stack.clear()  # an unnumbered contents entry ('Scope', 'Annex A ...') is a top-level chapter
         while stack and s.label and stack[-1][0] >= s.depth():
             stack.pop()
         path = [name for _, name in stack]

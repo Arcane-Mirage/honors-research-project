@@ -130,6 +130,7 @@ def test_prompt_versions_include_content_hash():
         "reference_verification",
         "conflict_analysis",
         "semantic_chunking",
+        "clause_splitting",
         "reference_merging",
         "reference_alias_check",
         "issuer_classification",

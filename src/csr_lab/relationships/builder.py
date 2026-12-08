@@ -378,7 +378,12 @@ def build_graph(
             node_id=req.requirement_id,
             node_type="requirement",
             label=f"{req.chapter or '?'}: {req.requirement_text[:60]}",
-            attributes={"chapter": req.chapter, "source_document_id": req.source_document_id},
+            attributes={
+                "chapter": req.chapter,
+                "title": req.title,
+                "section_path": req.source_location.section_path,  # parent chapters and clauses, outermost first
+                "source_document_id": req.source_document_id,
+            },
         )
 
     for p in passages:
@@ -674,10 +679,11 @@ def structure_edges(documents: list[InputDocument], requirements: list) -> list[
             continue
         base_chapters = chapters.get(docs.family_of(base.document_id), {})
         for r in requirements:
-            if r.source_document_id != d.document_id or not r.chapter or r.chapter not in base_chapters:
+            # A clause the base has no unit for aligns with the base chapter containing it ('4.4.1.1.1' -> '4.4.1.1').
+            if r.source_document_id != d.document_id or not r.chapter or (target := chapter_target(r.chapter, base_chapters)) is None:
                 continue
             kind = "inherits_from" if is_pointer(r.requirement_text) else "amends"
-            edges.append(StructureEdge(r.requirement_id, base_chapters[r.chapter], kind, r.chapter, []))
+            edges.append(StructureEdge(r.requirement_id, target, kind, r.chapter, []))
     for r in requirements:
         for m in r.reference_mentions:
             if not m.location:

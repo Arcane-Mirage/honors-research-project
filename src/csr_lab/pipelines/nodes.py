@@ -42,6 +42,7 @@ from csr_lab.extraction.verification import targeted_reextraction, verify_pass
 from csr_lab.ids import document_family_id
 from csr_lab.ingestion.chapters import split_chapters
 from csr_lab.ingestion.chunking import plan_chunks
+from csr_lab.ingestion.clauses import split_clauses
 from csr_lab.ingestion.images import unit_figures
 from csr_lab.ingestion.segmentation import CustomerMatcher, find_blocks, hide_other_customers
 from csr_lab.ingestion.units import model_chunks, segments_from_chunks
@@ -114,6 +115,34 @@ def prepare_input(state: PipelineState, runtime: Runtime[PipelineContext]) -> di
     if not any(s.is_candidate for s in segments):
         update["fatal"] = "no chapter with text was found in the input"
     return update
+
+
+def clause_split_enabled(options) -> bool:
+    return options.chunking.method == "chapter" and options.chunking.clause_split
+
+
+@timed("split_clauses")
+def split_clauses_node(state: PipelineState, runtime: Runtime[PipelineContext]) -> dict[str, Any]:
+    """LLM: cut each chapter into its clauses (``ingestion/clauses.py``). The model names the heading
+    lines; the chapters are cut here, so every unit stays an exact source slice."""
+    ctx = runtime.context
+    usable = [d for d in state["documents"] if d.parse_status in ("ok", "partial")]
+    made = split_clauses(ctx.llm, usable, state["segments"], ctx.options.chunking)
+    plan = plan_chunks(usable, made.segments, ctx.config.processing)
+    known = {lim.message for lim in state.get("limitations", [])}
+    warnings = list(made.notes)
+    if made.chapters_sent:
+        warnings.append(f"clause splitting: {made.chapters_sent} chapters sent to the model, {made.chapters_cut} cut into {made.clauses} clauses")
+    return {
+        "segments": made.segments,
+        "chunk_plan": plan,
+        "limitations": [lim for lim in plan.limitations if lim.message not in known],
+        "warnings": warnings,
+        "errors": [
+            PipelineError(stage="split_clauses", message=f"{doc_id} {chapter}: clause splitting failed; the chapter is kept whole: {err}")
+            for doc_id, chapter, err in made.failed
+        ],
+    }
 
 
 @timed("llm_chunk")

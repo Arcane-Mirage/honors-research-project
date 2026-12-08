@@ -97,6 +97,7 @@ def ground_requirements(
                 start_offset=start,
                 end_offset=end,
                 match=match,
+                title=seg.title if seg else None,
                 section_path=seg.section_path if seg else [],
                 segment_ids=[seg.segment_id] if seg else [],
                 chunk_ids=[rep.chunk_id],

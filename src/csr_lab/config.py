@@ -311,6 +311,8 @@ class ChunkingSettings(_Settings):
       semantic chunks (the industry approach, for the ``llm_chunked`` baselines).
     * ``repair`` (llm): ``source_slice`` replaces a chunk whose wording differs from the
       source with the source text it was aligned to; ``none`` analyses the chunk as given.
+    * ``clause_split`` (chapter): every chapter is then cut into its clauses. The model names the
+      heading lines; the cutting is done locally, so unit text stays an exact source slice.
     """
 
     method: Literal["chapter", "llm"] = "chapter"
@@ -325,6 +327,15 @@ class ChunkingSettings(_Settings):
         default=2, ge=1, description="fewer chapters than this: the document has no chapters and is cut into passages (no requirements)"
     )
     passage_words: int = Field(default=300, ge=50, description="documents without chapters: words per passage")
+    clause_split: bool = Field(
+        default=True,
+        description="chapter: ask the model where the clauses inside each chapter start ('4.4.1.4 ...' inside chapter "
+        "4.4.1); the model returns only the heading lines and the chapter is cut locally (ingestion/clauses.py)",
+    )
+    clause_split_numbered_only: bool = Field(
+        default=True, description="clause_split: send only chapters with a line that starts with a number (no call for the rest)"
+    )
+    clause_split_max_chars: int = Field(default=30_000, ge=1000, description="clause_split: a longer chapter is sent in parts cut at line ends")
     sheet_max_chars: int = Field(
         default=20_000, ge=500, description="Excel workbooks with several sheets: one unit per sheet; a longer sheet is cut into runs of whole rows"
     )

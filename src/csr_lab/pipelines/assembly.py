@@ -128,6 +128,7 @@ def requirement_records(
                 requirement_id=r.requirement_id,
                 source_document_id=r.document_id,
                 chapter=r.chapter,
+                title=r.title,
                 requirement_text=r.text,
                 source_location=SourceLocation(
                     source_document_id=r.document_id,

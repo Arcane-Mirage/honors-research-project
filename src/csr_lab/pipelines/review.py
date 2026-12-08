@@ -67,6 +67,8 @@ class ReviewedRequirement:
     chapter: str | None
     pages: str
     text: str
+    title: str | None = None  # heading words after the chapter or clause number
+    section_path: list[str] = field(default_factory=list)  # parent chapters and clauses, outermost first
     kind: str = "not summarised"
     summary: str = ""
     obligations: list[dict[str, Any]] = field(default_factory=list)  # statement, quoted_text, quote_found
@@ -160,7 +162,9 @@ def review_document(
         u = own[k]
         node = graph.node(k)
         edges = graph.out_edges(k) if node is not None else [e for e in doc_edges if k in (e.metadata.get("passage_ids") or [])]
-        r = ReviewedRequirement(unit_id=k, chapter=u.chapter, pages=_pages(node.attributes if node else passages.get(k, {})), text=u.text)
+        r = ReviewedRequirement(
+            unit_id=k, chapter=u.chapter, pages=_pages(node.attributes if node else passages.get(k, {})), text=u.text, title=u.title, section_path=u.section_path
+        )
         refs: dict[str, dict[str, Any]] = {}
         for e in edges:
             target = graph.node(e.target_node_id)
@@ -254,6 +258,7 @@ def _summarise(ctx: PipelineContext, order: list[str], drafts: dict[str, Require
                 {
                     "key": key,
                     "chapter": reqs[k].chapter,
+                    **({"heading": reqs[k].title} if reqs[k].title and reqs[k].title != reqs[k].chapter else {}),
                     "text": drafts[k].prompt_text,
                     "refers_to": [{"document": x["document"], "issuer": x["issuer"], "relation": x["relation"]} for x in reqs[k].references],
                 }

@@ -2,7 +2,7 @@
 
 LangGraph workflow for the single-pass baseline.
 
-    prepare_input -> single_pass_extract [-> merge_references] [-> classify_issuers] -> finalize
+    prepare_input [-> split_clauses] -> single_pass_extract [-> merge_references] [-> classify_issuers] -> finalize
 
 Input preparation and finalisation are the same nodes the staged workflows
 use, so the baseline receives the same chunks and is scored from the same
@@ -25,7 +25,12 @@ def build_single_pass_workflow(options: PipelineOptions):
     g.add_node("single_pass_extract", nodes.single_pass_extract)
     g.add_node("finalize", nodes.finalize)
     g.add_edge(START, "prepare_input")
-    g.add_conditional_edges("prepare_input", nodes.route_after_prepare, {"ok": "single_pass_extract", "fatal": "finalize"})
+    if nodes.clause_split_enabled(options):
+        g.add_node("split_clauses", nodes.split_clauses_node)
+        g.add_conditional_edges("prepare_input", nodes.route_after_prepare, {"ok": "split_clauses", "fatal": "finalize"})
+        g.add_edge("split_clauses", "single_pass_extract")
+    else:
+        g.add_conditional_edges("prepare_input", nodes.route_after_prepare, {"ok": "single_pass_extract", "fatal": "finalize"})
     after_refs = "finalize"
     if options.issuer_classification.enabled:
         g.add_node("classify_issuers", nodes.classify_issuers_node)
