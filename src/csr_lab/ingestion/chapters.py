@@ -43,6 +43,7 @@ import re
 from dataclasses import dataclass
 
 from csr_lab.config import ChunkingSettings
+from csr_lab.ingestion.outline import outline_starts
 from csr_lab.ingestion.segmentation import MODAL_RE, Segment, line_spans, page_range, segment_document
 from csr_lab.schemas import InputDocument
 
@@ -233,15 +234,24 @@ def split_chapters(doc: InputDocument, settings: ChunkingSettings) -> tuple[list
     notes: list[str] = []
     toc_span = None
     starts: list[_Start] = []
+    contents = None
     if settings.chapter_use_toc:
         entries, toc_span = _parse_toc(lines)
+        contents = toc_span
         if entries:
             starts, notes = _starts_from_toc(text, lines, entries, toc_span, settings.chapter_toc_fallback)
             notes.insert(0, f"chapters from the table of contents: {len(starts)} of {len(entries)} entries found")
     if not starts:
         toc_span = None
-        starts = _starts_from_labels(doc)
-        notes.insert(0, f"no usable table of contents; {len(starts)} chapters from numbered headings")
+        # No usable contents: outline numbering ('I.' / 'A.' / '1.', ingestion/outline.py) when the
+        # document uses it, else every numbered heading or paragraph.
+        if (outline := outline_starts(text, lines, contents)) is not None:
+            toc_span = contents
+            starts = [_Start(s.line_start, s.body_start, s.label, s.title) for s in outline.starts]
+            notes = [f"no usable table of contents; {outline.note}"]
+        else:
+            starts = _starts_from_labels(doc)
+            notes.insert(0, f"no usable table of contents; {len(starts)} chapters from numbered headings")
 
     if settings.chapter_max_depth:
         starts = [s for s in starts if s.depth() <= settings.chapter_max_depth]

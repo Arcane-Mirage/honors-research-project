@@ -27,7 +27,12 @@ def _cell(value: Any) -> str:
 
 
 # The number at the start of a section-path entry: '4.4.1 Complaint management' -> '4.4.1'.
-_ENTRY_LABEL_RE = re.compile(r"^(?P<label>(?:[A-Z]{2,6} )?\d{1,3}(?:\.\d{1,3})*|[A-Z](?:\.\d{1,3})+)\.?(?:\s+(?P<title>\S.*))?$")
+# Outline labels (ingestion/outline.py): '1-8', '1-1.P2-I.A.1', 'I.B'.
+_OUTLINE_PART = r"(?:P\d+-)?(?:[IVXLC]{1,7}|[A-Z]|\d{1,3})"
+_ENTRY_LABEL_RE = re.compile(
+    r"^(?P<label>(?:[A-Z]{2,6} )?\d{1,3}(?:\.\d{1,3})*|[A-Z](?:\.\d{1,3})+"
+    rf"|(?:\d{{1,2}}-\d{{1,2}}|{_OUTLINE_PART})(?:\.{_OUTLINE_PART})*)\.?(?:\s+(?P<title>\S.*))?$"
+)
 
 
 @dataclass
